@@ -1,0 +1,55 @@
+# The app's system test (tool/app_e2e.dart, checklist app.md part D) on a
+# disposable GitHub-hosted macOS runner: the real app in a window, driven
+# against a real engine in DryRun on a throwaway data folder. Nothing is
+# installed and the system is not changed. Same test as app-windows.yml.
+name: app-macos
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**', 'fix/**', 'ci/**']
+    paths:
+      - app/**
+      - packages/core/**
+      - daemon/lib/src/api/**
+      - daemon/lib/src/engine/**
+      - tool/app_e2e.dart
+      - .github/workflows/app-macos.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Dependencies
+        run: flutter pub get
+
+      - name: Dev engine
+        run: |
+          mkdir -p build
+          dart compile exe daemon/bin/verroudns.dart -DVERROU_DEV=true -o build/verroudns-dev
+
+      - name: App system test (D1 to D7)
+        timeout-minutes: 30
+        run: dart run tool/app_e2e.dart --no-build
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-macos
+          path: build/app-e2e
+          if-no-files-found: warn
