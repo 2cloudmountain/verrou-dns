@@ -9,6 +9,7 @@ import 'package:verroudns_daemon/src/system/command_runner.dart';
 import 'package:verroudns_daemon/src/system/macos/launchd.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_layout.dart';
 import 'package:verroudns_daemon/src/system/macos/network_watcher.dart';
+import 'package:verroudns_daemon/src/update/update_manager.dart';
 
 import 'support/mac_fakes.dart';
 
@@ -202,6 +203,28 @@ void main() {
           .map((f) => File(f.path).readAsStringSync());
       expect(aside, ['patched']);
       expect(logs, contains(contains('binaire remplacé')));
+    });
+
+    test('a binary that differs from its spare copy is left alone while an '
+        'update is in progress, then put back once it is over', () async {
+      final pending = UpdatePaths(layout.dataPaths).pending
+        ..createSync(recursive: true)
+        ..writeAsStringSync('{}');
+      File(layout.installedExecutable).writeAsStringSync('new release');
+
+      await guard.check(LaunchdJob.engine);
+
+      expect(
+        File(layout.installedExecutable).readAsStringSync(),
+        'new release',
+      );
+      expect(logs, isNot(contains(contains('binaire remplacé'))));
+
+      pending.deleteSync();
+      for (var i = 1; i <= LaunchdGuard.filesEvery; i++) {
+        await guard.check(LaunchdJob.engine);
+      }
+      expect(File(layout.installedExecutable).readAsStringSync(), 'binaire');
     });
 
     test('an edited plist is rewritten', () async {

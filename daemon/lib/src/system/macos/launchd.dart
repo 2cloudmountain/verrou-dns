@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:verroudns_daemon/src/system/command_runner.dart';
 import 'package:verroudns_daemon/src/system/file_hash.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_layout.dart';
+import 'package:verroudns_daemon/src/update/update_manager.dart';
 
 // The two LaunchDaemons and the cross guardian on macOS (decision 011 §2
 // and §5).
@@ -179,8 +180,12 @@ final class LaunchdGuard {
     final exe = File(layout.installedExecutable);
     final spare = File(layout.spareExecutable);
     // A replaced binary is put back too, not only a missing one (decision
-    // 015, F14); compared once a minute, hashing costs.
-    if (exe.existsSync() && _checks++ % filesEvery == 0) {
+    // 015, F14); compared once a minute, hashing costs. Not during an
+    // update: it rewrites the spare copy then the binary, and the update
+    // watch puts the previous version back if the new one fails.
+    if (exe.existsSync() &&
+        _checks++ % filesEvery == 0 &&
+        !UpdatePaths(layout.dataPaths).pending.existsSync()) {
       final wanted = await hashFile(spare);
       if (wanted != null && await hashFile(exe) != wanted) {
         final stamp = DateTime.now().toUtc().millisecondsSinceEpoch;

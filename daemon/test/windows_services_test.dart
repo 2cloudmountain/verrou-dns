@@ -16,6 +16,7 @@ import 'package:verroudns_daemon/src/system/windows/windows_layout.dart';
 import 'package:verroudns_daemon/src/system/windows/windows_system_adapter.dart';
 import 'package:verroudns_daemon/src/system/windows/windows_uninstaller.dart';
 import 'package:verroudns_daemon/src/system/windows/winsw.dart';
+import 'package:verroudns_daemon/src/update/update_manager.dart';
 
 import 'support/windows_fakes.dart';
 
@@ -211,6 +212,24 @@ void main() {
             .where((f) => f.path.contains('.replaced-'))
             .map((f) => File(f.path).readAsStringSync());
         expect(aside, unorderedEquals(['patched', 'other']));
+      });
+
+      test('leaves a binary that differs from its spare copy alone while an '
+          'update is in progress', () async {
+        services.states[engine()] = ServiceState.running;
+        healthyKey(engine());
+        installedFiles(VerrouService.engine);
+        UpdatePaths(layout.dataPaths).pending
+          ..createSync(recursive: true)
+          ..writeAsStringSync('{}');
+        File(layout.installedExecutable).writeAsStringSync('new release');
+
+        await guard.check(VerrouService.engine);
+
+        expect(
+          File(layout.installedExecutable).readAsStringSync(),
+          'new release',
+        );
       });
 
       test('puts back a WinSW XML corrupted with non-UTF-8 bytes and still '
