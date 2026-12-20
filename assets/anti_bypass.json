@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "description": "Domaines que le DNS local bloque toujours, quel que soit le mode (PLAN §4.4). Les noms DoH de NextDNS empêchent d’utiliser un autre profil NextDNS dans un navigateur (décision 015, F9) ; le moteur ne les résout jamais par le DNS local.",
+  "domains": [
+    "anycast.dns.nextdns.io",
+    "dns.nextdns.io",
+    "dns1.nextdns.io",
+    "dns2.nextdns.io",
+    "mask-h2.icloud.com",
+    "mask.icloud.com",
+    "use-application-dns.net"
+  ]
+}

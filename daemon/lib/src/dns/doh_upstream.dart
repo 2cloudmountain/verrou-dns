@@ -1,0 +1,187 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:verroudns_core/verroudns_core.dart';
+import 'package:verroudns_daemon/src/dns/dns_message.dart';
+import 'package:verroudns_daemon/src/dns/doh_endpoint.dart';
+import 'package:verroudns_daemon/src/dns/upstream.dart';
+import 'package:verroudns_daemon/src/net/bootstrap_connector.dart';
+
+/// DNS over HTTPS client (RFC 8484, `POST application/dns-message`) that
+/// connects by IP with SNI: it never uses the system DNS (decision 004).
+///
+/// Reports the `Date` header of every response to [onServerTime], a trusted
+/// time source (PLAN §3.5).
+final class DohUpstream implements DnsUpstream {
+  DohUpstream(
+    this.endpoint, {
+    this.timeout = const Duration(seconds: 5),
+    Duration? timeoutPerAddress,
+    this.onServerTime,
+    SecurityContext? securityContext,
+    this.debugLog,
+  }) : connector = BootstrapConnector(
+         addresses: endpoint.bootstrapIps,
+         timeoutPerAddress: timeoutPerAddress ?? const Duration(seconds: 2),
+         securityContext: securityContext,
+         debugLog: debugLog,
+       ) {
+    _client = _newClient();
+  }
+
+  static const _mediaType = 'application/dns-message';
+  static const _maxResponseLength = 65535;
+
+  final DohEndpoint endpoint;
+  final Duration timeout;
+  final void Function(DateTime serverTime)? onServerTime;
+
+  /// Optional debug sink for DoH errors, non-200 responses and bootstrap
+  /// connection attempts.
+  final void Function(String message)? debugLog;
+
+  /// Exposed so the engine can see which address is in use.
+  final BootstrapConnector connector;
+  late HttpClient _client;
+  bool _closed = false;
+
+  HttpClient _newClient() => HttpClient()
+    ..userAgent = null
+    // Straight to the bootstrap IPs, never through a proxy.
+    ..findProxy = ((_) => 'DIRECT')
+    ..connectionTimeout = timeout
+    ..idleTimeout = const Duration(seconds: 30)
+    ..maxConnectionsPerHost = 8
+    ..connectionFactory = connector.call;
+
+  @override
+  String get label => endpoint.label;
+
+  /// Tries once more on a new connection after a transport failure (a socket
+  /// dropped by a VPN or firewall change, or an idle keep-alive closed by the
+  /// server), so one broken connection does not answer SERVFAIL. Both
+  /// attempts share [timeout].
+  @override
+  Future<Uint8List> exchange(Uint8List query) async {
+    final elapsed = Stopwatch()..start();
+    try {
+      return await _attempt(query, timeout);
+    } on _TransportFailure catch (first) {
+      final left = timeout - elapsed.elapsed;
+      if (_closed || left <= Duration.zero) throw first.upstream;
+      debugLog?.call('${endpoint.url.host}: retrying on a new connection');
+      try {
+        return await _attempt(query, left);
+      } on _TransportFailure catch (second) {
+        throw second.upstream;
+      }
+    }
+  }
+
+  Future<Uint8List> _attempt(Uint8List query, Duration budget) async {
+    final client = _client;
+    try {
+      return await _exchange(client, query).timeout(budget);
+    } on UpstreamException {
+      rethrow;
+    } on TimeoutException catch (e) {
+      debugLog?.call('${endpoint.url.host}: timeout after $timeout');
+      _resetClientIfSame(client);
+      throw UpstreamException('$label: timeout after $timeout', e);
+    } on Object catch (e) {
+      // SocketException, HandshakeException, HttpException...
+      debugLog?.call('${endpoint.url.host}: ${e.runtimeType}: $e');
+      _resetClientIfSame(client);
+      throw _TransportFailure(UpstreamException('$label: $e', e));
+    }
+  }
+
+  /// Drops idle pooled sockets after a transport or timeout failure (for
+  /// instance after a VPN or route change) without aborting in-flight calls.
+  void _resetClientIfSame(HttpClient failed) {
+    if (_closed || !identical(_client, failed)) return;
+    _client = _newClient();
+    failed.close();
+  }
+
+  Future<Uint8List> _exchange(HttpClient client, Uint8List query) async {
+    final request = await client.postUrl(endpoint.url);
+    request.headers
+      ..set(HttpHeaders.contentTypeHeader, _mediaType)
+      ..set(HttpHeaders.acceptHeader, _mediaType)
+      ..set(HttpHeaders.userAgentHeader, 'VerrouDNS/$kVerrouVersion');
+    request
+      ..contentLength = query.length
+      ..add(query);
+    final response = await request.close();
+
+    final date = response.headers.value(HttpHeaders.dateHeader);
+    final serverTime = date == null ? null : parseHttpDate(date);
+    if (serverTime != null) onServerTime?.call(serverTime);
+
+    final body = BytesBuilder(copy: false);
+    await for (final chunk in response) {
+      body.add(chunk);
+      if (body.length > _maxResponseLength) {
+        debugLog?.call('${endpoint.url.host}: response too large');
+        throw UpstreamException('$label: response too large');
+      }
+    }
+    if (response.statusCode != HttpStatus.ok) {
+      debugLog?.call('${endpoint.url.host}: HTTP ${response.statusCode}');
+      throw UpstreamException('$label: HTTP ${response.statusCode}');
+    }
+    final contentType = response.headers.contentType?.mimeType;
+    if (contentType != _mediaType) {
+      debugLog?.call(
+        '${endpoint.url.host}: unexpected content type $contentType',
+      );
+      throw UpstreamException('$label: unexpected content type $contentType');
+    }
+    final bytes = body.takeBytes();
+    if (bytes.length < dnsHeaderLength) {
+      debugLog?.call('${endpoint.url.host}: response too short');
+      throw UpstreamException('$label: response too short');
+    }
+    return bytes;
+  }
+
+  @override
+  void close() {
+    _closed = true;
+    _client.close(force: true);
+  }
+}
+
+/// A transport failure of one attempt, worth one retry on a new connection.
+final class _TransportFailure implements Exception {
+  _TransportFailure(this.upstream);
+
+  final UpstreamException upstream;
+}
+
+/// Resolves [host] (A and AAAA) through [upstream] itself, to refresh the
+/// bootstrap addresses without the system DNS (decision 004). Returns an
+/// empty list when nothing could be resolved.
+Future<List<InternetAddress>> resolveHostViaUpstream(
+  DnsUpstream upstream,
+  String host,
+) async {
+  final addresses = <InternetAddress>[];
+  for (final type in [DnsType.a, DnsType.aaaa]) {
+    try {
+      final response = await upstream.exchange(buildQuery(host, type));
+      final info = DnsResponseInfo.parse(response);
+      if (info.question.name != host.toLowerCase()) continue;
+      for (final raw in readAddresses(response)) {
+        addresses.add(InternetAddress.fromRawAddress(raw));
+      }
+    } on UpstreamException {
+      continue;
+    } on DnsFormatException {
+      continue;
+    }
+  }
+  return addresses;
+}

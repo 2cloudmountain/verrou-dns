@@ -1,0 +1,490 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show Override;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:verroudns_app/src/api/api_client.dart';
+import 'package:verroudns_app/src/api/events_connection.dart';
+import 'package:verroudns_app/src/app.dart';
+import 'package:verroudns_app/src/desktop/login_item.dart';
+import 'package:verroudns_app/src/desktop/window_control.dart';
+import 'package:verroudns_app/src/state/notifications.dart';
+import 'package:verroudns_app/src/state/providers.dart';
+import 'package:verroudns_core/verroudns_core.dart';
+
+/// Engine time of the fakes.
+final DateTime engineNow = DateTime.utc(2026, 12, 11, 17);
+
+/// A 1×1 transparent PNG.
+final Uint8List tinyPng = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA'
+  '60e6kgAAAABJRU5ErkJggg==',
+);
+
+EngineStatus engineStatus({
+  EngineMode mode = EngineMode.normal,
+  String buildMode = kBuildModeLabel,
+  bool nextDnsReachable = true,
+  bool fallbackAvailable = false,
+  DateTime? fallbackActiveUntil,
+  DateTime? trustedTime,
+  bool hasTrustedTime = true,
+  String? profileId = 'abc123',
+  String? systemError,
+  int blockCount = 0,
+  int activeBlockCount = 0,
+  int lockedBlockCount = 0,
+}) => EngineStatus(
+  version: kVerrouVersion,
+  buildMode: buildMode,
+  mode: mode,
+  now: engineNow,
+  trustedTime: hasTrustedTime ? trustedTime ?? engineNow : null,
+  profileId: profileId,
+  nextDnsReachable: nextDnsReachable,
+  nextDnsFailingSince: nextDnsReachable
+      ? null
+      : engineNow.subtract(const Duration(minutes: 6)),
+  lastSyncAt: engineNow,
+  lastSyncError: null,
+  fallbackAvailable: fallbackAvailable,
+  fallbackActiveUntil: fallbackActiveUntil,
+  fallbackUpstream: fallbackActiveUntil == null ? null : 'Quad9',
+  systemAdapter: 'DryRun',
+  systemError: systemError,
+  blockCount: blockCount,
+  activeBlockCount: activeBlockCount,
+  lockedBlockCount: lockedBlockCount,
+);
+
+Block testBlock({
+  String id = 'youtube',
+  String name = 'YouTube',
+  List<String> domains = const ['youtube.com', 'ytimg.com'],
+  Schedule schedule = const AlwaysSchedule(),
+  bool enabled = true,
+  Lock? lock,
+}) => Block(
+  id: id,
+  name: name,
+  domains: domains,
+  schedule: schedule,
+  enabled: enabled,
+  lock: lock,
+);
+
+Lock lockUntil(
+  DateTime until, {
+  ExitPolicy? exitPolicy,
+  ExitState exitState = const ExitIdle(),
+}) => Lock(
+  until: until,
+  exitPolicy:
+      exitPolicy ??
+      ExitPolicy(randomTextLength: 20, countdown: const Duration(minutes: 15)),
+  timeZone: FrozenTimeZone(
+    validFrom: DateTime.utc(2026),
+    validUntil: DateTime.utc(2036),
+    initialOffset: const Duration(hours: 1),
+    transitions: const [],
+  ),
+  exitState: exitState,
+);
+
+BlockView view(
+  Block block, {
+  bool active = true,
+  bool? lockInForce,
+  DateTime? lockPhaseChangeAt,
+  List<UpcomingTransition> upcoming = const [],
+}) => BlockView(
+  block: block,
+  active: active,
+  nextTransitionAt: null,
+  lockInForce: lockInForce,
+  lockPhaseChangeAt: lockPhaseChangeAt,
+  upcoming: upcoming,
+);
+
+/// A lock "during the time ranges" (mode A), frozen [freeze] before each.
+Lock lockDuringSlots({
+  Duration freeze = Duration.zero,
+  ExitPolicy? exitPolicy,
+}) => Lock(
+  until: null,
+  mode: LockMode.duringSlots,
+  freezeBefore: freeze,
+  exitPolicy:
+      exitPolicy ??
+      ExitPolicy(randomTextLength: 20, countdown: const Duration(minutes: 15)),
+  timeZone: testTimeZone,
+);
+
+/// UTC+1, no change.
+final FrozenTimeZone testTimeZone = FrozenTimeZone(
+  validFrom: DateTime.utc(2026),
+  validUntil: DateTime.utc(2036),
+  initialOffset: const Duration(hours: 1),
+  transitions: const [],
+);
+
+ChallengeImage challengeImage({
+  String sessionId = 's1',
+  int length = 5,
+  int generation = 1,
+}) => ChallengeImage(
+  sessionId: sessionId,
+  length: length,
+  generation: generation,
+  png: tinyPng,
+);
+
+/// Records the calls; answers with what the test set.
+final class FakeApi implements VerrouApi {
+  EngineStatus currentStatus = engineStatus();
+  ApiException? statusError;
+  List<BlockView> currentBlocks = [];
+  List<BlockTemplate> currentTemplates = [
+    BlockTemplate(
+      id: 'reddit',
+      name: 'Reddit',
+      domains: const ['reddit.com', 'redd.it'],
+      description: 'Reddit et ses images',
+    ),
+  ];
+  ExitStarted exitAnswer = ExitChallengeStarted(challengeImage());
+  ApiException? nextError;
+
+  final calls = <String>[];
+  CreateBlockRequest? created;
+  UpdateBlockRequest? updated;
+  LockRequest? locked;
+  ExtendLockRequest? extended;
+  String? setupKey;
+
+  /// When set, `setup` waits for it (NextDNS can be slow).
+  Completer<void>? setupGate;
+
+  void _check(String call) {
+    calls.add(call);
+    final error = nextError;
+    if (error != null) {
+      nextError = null;
+      throw error;
+    }
+  }
+
+  @override
+  Future<EngineStatus> status() async {
+    calls.add('status');
+    if (statusError case final error?) throw error;
+    return currentStatus;
+  }
+
+  @override
+  Future<EngineStatus> setup(String apiKey) async {
+    _check('setup');
+    setupKey = apiKey;
+    await setupGate?.future;
+    return currentStatus;
+  }
+
+  @override
+  Future<List<BlockTemplate>> templates() async {
+    calls.add('templates');
+    return currentTemplates;
+  }
+
+  @override
+  Future<List<BlockView>> blocks() async {
+    calls.add('blocks');
+    return currentBlocks;
+  }
+
+  @override
+  Future<BlockView> createBlock(CreateBlockRequest request) async {
+    _check('createBlock');
+    created = request;
+    final result = view(
+      testBlock(
+        id: 'new',
+        name: request.name!,
+        domains: request.domains,
+        schedule: request.schedule,
+        enabled: request.enabled,
+      ),
+    );
+    currentBlocks = [...currentBlocks, result];
+    return result;
+  }
+
+  @override
+  Future<BlockView> updateBlock(String id, UpdateBlockRequest request) async {
+    _check('updateBlock $id');
+    updated = request;
+    final old = currentBlocks.firstWhere((v) => v.block.id == id).block;
+    final result = view(
+      old.copyWith(
+        name: request.name,
+        domains: request.domains,
+        schedule: request.schedule,
+        enabled: request.enabled,
+      ),
+    );
+    currentBlocks = [
+      for (final v in currentBlocks)
+        if (v.block.id == id) result else v,
+    ];
+    return result;
+  }
+
+  @override
+  Future<void> deleteBlock(String id) async => _check('deleteBlock $id');
+
+  @override
+  Future<BlockView> lock(String id, LockRequest request) async {
+    _check('lock $id');
+    locked = request;
+    final old = currentBlocks.firstWhere((v) => v.block.id == id).block;
+    final start = request.startsAt ?? engineNow;
+    final policy = request.exitPolicy.withPassword(
+      request.password == null ? null : ExitPassword.redactedMarker(),
+    );
+    final lock = request.mode == LockMode.duringSlots
+        ? lockDuringSlots(freeze: request.freezeBefore, exitPolicy: policy)
+        : lockUntil(
+            request.until ?? start.add(request.duration!),
+            exitPolicy: policy,
+          );
+    final result = view(
+      request.startsAt == null
+          ? old.withLock(lock)
+          : old.withPendingLock(PendingLock(startsAt: start, lock: lock)),
+    );
+    currentBlocks = [
+      for (final v in currentBlocks)
+        if (v.block.id == id) result else v,
+    ];
+    return result;
+  }
+
+  @override
+  Future<BlockView> extendLock(String id, ExtendLockRequest request) async {
+    _check('extendLock $id');
+    extended = request;
+    return currentBlocks.firstWhere((v) => v.block.id == id);
+  }
+
+  @override
+  Future<void> removeLock(String id) async {
+    _check('removeLock $id');
+    currentBlocks = [
+      for (final v in currentBlocks)
+        if (v.block.id == id)
+          view(
+            v.block.lock == null
+                ? v.block.withPendingLock(null)
+                : v.block.withLock(null),
+          )
+        else
+          v,
+    ];
+  }
+
+  /// The password of the last [startExit], `null` when none was sent.
+  String? exitPassword;
+
+  @override
+  Future<ExitStarted> startExit(String id, {String? password}) async {
+    exitPassword = password;
+    _check('startExit $id');
+    return exitAnswer;
+  }
+
+  @override
+  Future<void> cancelExit(String id) async => _check('cancelExit $id');
+
+  @override
+  Future<ExitStarted> startFallback() async {
+    _check('startFallback');
+    return exitAnswer;
+  }
+
+  @override
+  void close() {}
+}
+
+/// The WebSocket, in memory: [emit] plays the engine, [sent] records what
+/// the app sent.
+final class FakeEvents implements EngineEventsConnection {
+  final _events = StreamController<EngineEvent>.broadcast(sync: true);
+  final _connection = StreamController<bool>.broadcast(sync: true);
+  final sent = <ChallengeCommand>[];
+  var _connected = true;
+
+  void emit(EngineEvent event) => _events.add(event);
+
+  /// The engine stops answering.
+  void disconnect() {
+    _connected = false;
+    _connection.add(false);
+  }
+
+  List<String> get sentTypes => [for (final c in sent) c.type];
+
+  /// The characters sent, in order.
+  String get sentKeys => [
+    for (final c in sent)
+      if (c is ChallengeKey) c.character,
+  ].join();
+
+  @override
+  Stream<EngineEvent> get events => _events.stream;
+
+  @override
+  Stream<bool> get connectionChanges => _connection.stream;
+
+  @override
+  bool get isConnected => _connected;
+
+  @override
+  bool send(ChallengeCommand command) {
+    if (!_connected) return false;
+    sent.add(command);
+    return true;
+  }
+
+  @override
+  void start() {}
+
+  @override
+  Future<void> close() async {}
+}
+
+final class FakeLoginItem implements LoginItem {
+  bool enabled = false;
+
+  @override
+  String get location => r'HKCU\…\Run\VerrouDNS-app';
+
+  @override
+  Future<bool> isEnabled() async => enabled;
+
+  @override
+  Future<void> enable() async => enabled = true;
+
+  @override
+  Future<void> disable() async => enabled = false;
+}
+
+final class FakeWindow implements WindowControl {
+  final calls = <String>[];
+
+  @override
+  Future<void> show() async => calls.add('show');
+
+  @override
+  Future<void> hide() async => calls.add('hide');
+
+  @override
+  Future<void> quit() async => calls.add('quit');
+}
+
+/// The overrides of a widget test.
+List<Override> fakeOverrides({
+  required FakeApi api,
+  required FakeEvents events,
+  LoginItem? loginItem,
+  WindowControl? window,
+  NotificationSettingsStore? notificationSettings,
+}) => [
+  apiProvider.overrideWithValue(api),
+  eventsProvider.overrideWithValue(events),
+  loginItemProvider.overrideWithValue(loginItem ?? FakeLoginItem()),
+  windowControlProvider.overrideWithValue(window ?? FakeWindow()),
+  monotonicClockProvider.overrideWithValue(() => Duration.zero),
+  statusPollIntervalProvider.overrideWithValue(const Duration(hours: 1)),
+  // Never the user's settings file.
+  notificationSettingsStoreProvider.overrideWithValue(
+    notificationSettings ?? MemoryNotificationSettingsStore(),
+  ),
+  notificationCheckIntervalProvider.overrideWithValue(const Duration(hours: 1)),
+];
+
+/// A desktop-sized window.
+void useDesktopSize(WidgetTester tester) {
+  // Tall enough for every editor section, timeline included.
+  tester.view.physicalSize = const Size(1400, 2000);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+}
+
+/// The whole app with fakes; the first status is fetched.
+Future<void> pumpApp(
+  WidgetTester tester, {
+  required FakeApi api,
+  required FakeEvents events,
+  LoginItem? loginItem,
+  NotificationSettingsStore? notificationSettings,
+}) async {
+  useDesktopSize(tester);
+  await tester.pumpWidget(
+    ProviderScope(
+      retry: (_, _) => null,
+      overrides: fakeOverrides(
+        api: api,
+        events: events,
+        loginItem: loginItem,
+        notificationSettings: notificationSettings,
+      ),
+      child: const VerrouApp(),
+    ),
+  );
+  await tester.pump();
+  await tester.pump();
+}
+
+/// [child] in a French MaterialApp with fakes.
+Future<void> pumpPage(
+  WidgetTester tester,
+  Widget child, {
+  required FakeApi api,
+  required FakeEvents events,
+}) async {
+  useDesktopSize(tester);
+  await tester.pumpWidget(
+    ProviderScope(
+      retry: (_, _) => null,
+      overrides: fakeOverrides(api: api, events: events),
+      child: MaterialApp(
+        locale: const Locale('fr', 'FR'),
+        supportedLocales: const [Locale('fr', 'FR')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        home: child,
+      ),
+    ),
+  );
+  await tester.pump();
+  await tester.pump();
+}
+
+/// Scrolls to [finder], then taps it.
+Future<void> tapVisible(WidgetTester tester, Finder finder) async {
+  await tester.ensureVisible(finder);
+  await tester.pumpAndSettle();
+  await tester.tap(finder);
+}
+
+/// Selects a screen of the navigation rail.
+Future<void> goTo(WidgetTester tester, String label) async {
+  await tester.tap(
+    find.descendant(
+      of: find.byType(NavigationRail),
+      matching: find.text(label),
+    ),
+  );
+  await tester.pumpAndSettle();
+}

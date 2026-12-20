@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "x",
+  "name": "X (Twitter)",
+  "description": "Site, applications, médias et liens courts t.co.",
+  "domains": [
+    "t.co",
+    "twimg.com",
+    "twitter.com",
+    "x.com"
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "reddit",
+  "name": "Reddit",
+  "description": "Site, applications, liens courts et médias.",
+  "domains": [
+    "redd.it",
+    "reddit.com",
+    "redditmedia.com",
+    "redditstatic.com",
+    "reddituploads.com"
+  ]
+}

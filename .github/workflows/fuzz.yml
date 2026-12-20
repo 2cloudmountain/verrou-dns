@@ -1,0 +1,66 @@
+# Long robustness runner (daemon/tool/fuzz.dart): random inputs and action
+# sequences against the DNS server, the local API, the engine model, the
+# challenge and the state files. Touches nothing on the system (fakes,
+# temporary folders, 127.0.0.1 high ports), so a Linux runner is enough.
+# A failure prints the target and the case seed: replay it locally with
+#   dart run tool/fuzz.dart --target <target> --case <seed>
+name: fuzz
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Duration of the campaign, in minutes
+        default: '20'
+  # Nightly, once this file is on the default branch.
+  schedule:
+    - cron: '0 3 * * *'
+  push:
+    branches: ['claude/**', 'fix/**', 'spike/**', 'ci/**']
+    paths:
+      - daemon/**
+      - packages/core/**
+      - .github/workflows/fuzz.yml
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      MINUTES: >-
+        ${{ github.event.inputs.minutes
+          || (github.event_name == 'schedule' && '20')
+          || '5' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Dependencies
+        run: flutter pub get
+
+      # The unit tests elsewhere run on Windows only: the POSIX cases (log
+      # rotation with an O_APPEND writer...) run here.
+      - name: Unit tests (Linux)
+        run: |
+          (cd packages/core && dart test)
+          (cd daemon && dart test)
+
+      - name: Fuzz (${{ env.MINUTES }} min)
+        working-directory: daemon
+        run: |
+          set -o pipefail
+          dart run tool/fuzz.dart --keep-going --minutes "$MINUTES" \
+            2>&1 | tee fuzz.log
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fuzz-log
+          path: daemon/fuzz.log

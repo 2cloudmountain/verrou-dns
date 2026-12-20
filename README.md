@@ -1,0 +1,219 @@
+# VerrouDNS
+
+A strict domain blocker for Windows 11 and macOS, built on top of [NextDNS](https://nextdns.io).
+
+A system engine runs a local DNS server, enforces that DNS and firewall rules across the machine, and keeps a dedicated NextDNS profile in sync. You group domains into **blocks**, activate them on a schedule, and **lock** them. While a lock is in force, a block can only be made stricter (add domains, widen the schedule, extend the duration or freeze), never weakened. An optional emergency exit, configured when creating the lock, can still lift it early.
+
+> ⚠️ **Warning:** VerrouDNS modifies your machine's DNS settings, firewall rules, browser policies, and system services, and it is designed to be difficult to disable. Try the **development build** first (it includes a kill switch, `uninstall --force`, and a 10-minute maximum lock duration), ideally in a throwaway VM or test machine.
+
+*Note: the desktop app and CLI output are currently in French. Where this README cites French labels from the UI, an English explanation is given alongside them.*
+
+## Features
+
+- **Blocks and schedules:** Group domains into named blocks that are always active or active on weekly time ranges (for example, `mon-fri=09:00-18:00` or overnight ranges like `sat,sun=22:00-02:00`). Up to 5,000 distinct domains across all blocks.
+- **Built-in templates:** Ready-to-use domain lists in `assets/templates/` for YouTube (`youtube`), Reddit (`reddit`), X (`x`), Instagram (`instagram`), and TikTok (`tiktok`).
+- **Two lock modes:**
+  - **Until a date** (*"Jusqu’à une date"*, CLI `--for` / `--until`): the block stays locked continuously until its end date, even outside its active time ranges.
+  - **During time slots** (*"Pendant les créneaux"*, CLI `--during-slots`): the lock is only in force while the block is active and during an optional freeze window before each slot. Outside those windows, the lock is suspended so you can edit the block or remove the lock. This mode requires a schedule that leaves some suspended time.
+- **Pre-slot freeze** (*"Gel avant chaque créneau"*, CLI `--freeze`): For a *"Pendant les créneaux"* lock, brings the lock into force `30m`, `1h`, or `24h` before each time range (`2m` is also available in development builds; `0` disables the freeze). While in force, the freeze can only be lengthened.
+- **Scheduled starts:** Schedule a disabled block to turn on later (`--enable-at`), or schedule a lock to engage automatically at a future time (`--at`). A scheduled lock can be cancelled until it starts.
+- **Frozen time zone:** Each lock captures the machine's time zone when created, so changing the system time zone cannot shift a locked schedule.
+- **Emergency exit** (*"Sortie de secours"*): Chosen and frozen at lock creation (or disabled completely). You can combine up to three steps, executed in this order:
+  1. **Third-party password:** Set in the desktop app (8–128 characters; 4–128 in dev builds) and stored only as a salted PBKDF2-HMAC-SHA256 hash. After 5 wrong attempts, exponential wait times apply (1 min, 2 min, 4 min, up to 24 h, measured on trusted time).
+  2. **Random text challenge:** 20–500 characters (excluding ambiguous `0 O o 1 l I i`), rendered as an image by the engine and typed keystroke-by-keystroke in the app. Pasting and non-human typing speeds reset the challenge with a new text.
+  3. **Countdown:** At least 15 minutes (30 seconds in dev builds), measured on trusted time. The block remains enforced until the countdown finishes, and can be cancelled in the meantime.
+- **Desktop app and tray icon:** Flutter app for Windows and macOS with a system tray / menu bar icon, single-instance guard per user, optional launch at login (`--hidden`), and configurable in-app and tray notifications (5, 15, 30, or 60 minutes before a lock engages, ends, or suspends, a scheduled block or lock starts, or an exit countdown finishes).
+
+## How it works
+
+- **Engine as sole authority:** `verroudns run --service` owns all state, lock rules, DNS, and system settings. The desktop app and CLI are simple clients of its local HTTP/WebSocket API (loopback port `47853` in final builds, `47854` in dev builds, authenticated with `client.token` and `admin.token`). Closing the app does not stop blocking.
+- **Local DNS over DoH by IP:** The engine listens on `127.0.0.1:53` and `[::1]:53` (UDP and TCP) and forwards queries to NextDNS over DNS-over-HTTPS (RFC 8484) directly by IP with SNI, without relying on the system DNS.
+- **System enforcement:** Every 15 seconds (and on network changes on macOS), the engine points all network interfaces to `127.0.0.1` / `::1` (and rewrites VPN DNS on macOS), blocks outbound DNS (port 53), DNS-over-TLS (port 853), and well-known public resolver IPs on all ports via the firewall (Windows Firewall / macOS `pf`) for every account except the engine, disables browser DoH by policy (Chrome, Edge, Brave, and Firefox on Windows; Firefox on macOS), blocks anti-bypass domains locally (`assets/anti_bypass.json`, including `use-application-dns.net`, iCloud Private Relay canary domains, and NextDNS DoH hostnames), and clears local overrides (`hosts`, Windows NRPT rules, macOS `/etc/resolver` files) targeting active locked domains.
+- **Cross guardian:** Two system services — WinSW services on Windows, `launchd` LaunchDaemons on macOS — watch each other every 5 seconds. If one is stopped, disabled, removed, or modified, the other restarts it and restores its configuration and binary from a spare copy.
+- **Dedicated NextDNS profile:** The engine reconciles a dedicated NextDNS profile (`VerrouDNS`, or `VerrouDNS-dev` in development builds), toggling its denylist entries through the NextDNS API, enforcing NextDNS bypass protection, and removing custom rewrites. Active locked blocks are also filtered locally by the engine, so editing the NextDNS dashboard, deleting the profile, or revoking the API key cannot lift a lock.
+- **Trusted clock:** Lock expirations, countdowns, password lockouts, and update delays use a trusted clock anchored to HTTPS `Date` headers from upstream responses plus a monotonic clock. Changing the system clock has no effect; if trusted time is unavailable, locks do not expire and stay in force.
+- **Fail-closed and fallback mode:** If NextDNS is unreachable, DNS queries fail closed by default. If NextDNS DoH stays down continuously for 5 minutes (30 seconds in dev) while internet reference servers still answer, the desktop app lets you activate fallback mode by passing a 500-character text challenge (20 characters in dev). Fallback switches upstream DNS to Cloudflare or Google DoH for 30 minutes (5 minutes in dev) while still filtering all active blocks locally. If the state file becomes unreadable, the engine enters read-only degraded mode on the last known NextDNS profile.
+- **Signed updates:** `verroudns update <dir>` only accepts a release directory whose `release.json` manifest carries a valid Ed25519 signature (`release.json.sig`) for the same build mode and platform, matching SHA-256 file hashes, and a strictly newer version (downgrades are refused). Without an active lock, it installs immediately; under a lock, it waits 24 hours on trusted time (30 seconds in dev) and can be cancelled with `verroudns update --cancel`. If the new engine does not confirm within 2 minutes, the guardian rolls back to the previous binary.
+
+## Prerequisites
+
+- **Operating system:** Windows 11 (x64) or macOS 12.0+.
+- **NextDNS account:** A [NextDNS](https://nextdns.io) account and API key (from [my.nextdns.io/account](https://my.nextdns.io/account)).
+- **SDKs (to build from source):**
+  - Full workspace (core, daemon, and Flutter app): **Flutter >= 3.50.0** and **Dart ^3.14.0** (from `app/pubspec.yaml`).
+  - Core and daemon only: **Dart ^3.13.0**.
+  - Desktop app native toolchain: Visual Studio C++ on Windows, or Xcode on macOS.
+- **Windows service wrapper (Windows only):** [WinSW v2.12.0](https://github.com/winsw/winsw/releases/tag/v2.12.0) (`WinSW-x64.exe`), placed in `third_party/winsw/`. The binary is not committed to this repository; its expected SHA-256 hash is checked during build and installation (see [third_party/winsw/README.md](third_party/winsw/README.md)).
+
+## Build and test
+
+Each operating system must compile its own binary (no cross-compilation).
+
+### 1. Install dependencies and run checks
+
+```bash
+flutter pub get                      # at the repository root
+dart run tool/check.dart             # format, analyze (--fatal-infos), core/daemon/app tests
+```
+
+### 2. Build the development version first
+
+```bash
+dart run tool/build.dart dev         # builds build/verroudns-dev(.exe) and build/verroudns-e2e(.exe)
+```
+
+On Windows, `tool/build.dart` also verifies `third_party/winsw/WinSW-x64.exe` and copies it to `build/WinSW-x64.exe`.
+
+Development builds (`-DVERROU_DEV=true`) use separate service names, data directories, API port (`47854`), and NextDNS profile (`VerrouDNS-dev`), and include safety escapes (kill switch, `uninstall --force`, 10-minute max lock duration).
+
+### 3. Try safely without changing the system (`--dry-run`)
+
+You can run the engine in user space without touching DNS, the firewall, or system services:
+
+```bash
+# Terminal 1: engine in dry-run mode (default local DNS port 5354)
+./build/verroudns-dev run --dry-run
+
+# Terminal 2: desktop app in dev mode (use -d windows or -d macos)
+cd app && flutter run -d macos --dart-define=VERROU_DEV=true
+```
+
+The app and the engine must use the same build mode (both dev or both final) so they share the same port and `client.token` directory.
+
+### 4. Additional test suites
+
+```bash
+# Full desktop app integration test against a real dev engine in --dry-run (~6 min;
+# do not use mouse or keyboard while it runs; changes nothing on the system).
+# Optional: set NEXTDNS_API_KEY to also test saving the key.
+dart run tool/app_e2e.dart           # or --no-build to reuse build/verroudns-dev
+
+# Robustness fuzzer (temporary folders and local ports; no system changes)
+dart run tool/fuzz.dart --minutes 5 --keep-going
+```
+
+GitHub Actions workflows in `.github/workflows/` also run Windows and macOS system E2E tests on disposable runners (`e2e-windows.yml`, `e2e-macos.yml`), the Windows desktop app E2E test (`app-windows.yml`), Linux unit tests and fuzzing (`fuzz.yml`), template domain checks (`template-domains.yml`), and a NextDNS API key check (`nextdns-key-check.yml`).
+
+### 5. Final build (only when you are ready)
+
+Final builds compile out the kill switch, `uninstall --force`, and the 10-minute lock cap. `tool/build.dart` requires `--owner-approved` as an explicit confirmation:
+
+```bash
+dart run tool/build.dart final --owner-approved
+```
+
+To build a signed release folder (`build/release-<mode>`) for `verroudns update`, pass `--build=<n>` with a strictly increasing integer. Development builds sign with `daemon/tool/keys/dev-release-key.txt` (never trusted by final builds). For your own final builds, generate a password-encrypted Ed25519 key with `dart run daemon/tool/release.dart key-create` and add its public key to `kFinalReleasePublicKeys` in `packages/core/lib/src/update/update_rules.dart`.
+
+## Usage
+
+### Install and configure NextDNS
+
+Run `install` as an administrator (elevated PowerShell on Windows, `sudo` on macOS). Start with the development build:
+
+```bash
+# macOS
+sudo ./build/verroudns-dev install
+
+# Windows (elevated PowerShell)
+.\build\verroudns-dev.exe install
+```
+
+On macOS, `install` creates a symlink at `/usr/local/bin/verroudns-dev` (or `/usr/local/bin/verroudns` for final builds). On Windows, the executable is installed in `C:\Program Files\VerrouDNS-dev\verroudns.exe` (or `C:\Program Files\VerrouDNS\verroudns.exe`).
+
+Next, give the engine your NextDNS API key via the `NEXTDNS_API_KEY` environment variable, or run `setup` interactively (it prompts with hidden input). **Never put your API key in a file:**
+
+```bash
+# macOS
+NEXTDNS_API_KEY="your-key-here" verroudns-dev setup
+
+# Windows (PowerShell)
+$env:NEXTDNS_API_KEY = "your-key-here"
+.\build\verroudns-dev.exe setup
+Remove-Item Env:NEXTDNS_API_KEY
+```
+
+You can also enter the API key from the desktop app's settings page (*"Réglages"*).
+
+### CLI examples
+
+The examples below use `verroudns` (replace with `verroudns-dev` for a development build, where locks are capped at 10 minutes and minimum countdown is 30 seconds). Run `verroudns help` for the complete list of options.
+
+```bash
+# Check engine status and list built-in templates
+verroudns status
+verroudns template list
+
+# Add a block from a template, active weekdays 09:00-18:00
+verroudns block add --template youtube --range mon-fri=09:00-18:00
+
+# Add a custom block with an overnight weekend range
+verroudns block add --id news --name "News" --domain example.com --range sat,sun=22:00-02:00
+
+# List blocks or inspect one block
+verroudns block list
+verroudns block show youtube
+
+# Lock until a duration expires, with a 200-char text challenge and 1 h countdown
+verroudns lock add youtube --for 2h --text 200 --countdown 1h
+
+# Lock during time slots with a 30-minute freeze before each slot
+verroudns lock add news --during-slots --freeze 30m --text 200
+
+# Schedule a lock to start at a specific ISO 8601 time with timezone
+verroudns lock add youtube --for 2h --at 2026-12-21T08:00:00+01:00
+
+# Harden an existing lock (extend end date or change freeze)
+verroudns lock extend youtube --for 1h
+verroudns lock extend news --freeze 1h
+
+# Remove a suspended "during slots" lock, or cancel a scheduled lock
+verroudns lock remove news
+
+# Generate a sanitized diagnostic report (no API key, tokens, blocked domains, or DNS queries)
+verroudns diagnose --out report.txt
+
+# Apply or cancel a signed update (requires administrator / sudo)
+verroudns update /path/to/release-dir
+verroudns update --cancel
+```
+
+Setting a third-party password, running an emergency exit, and activating fallback mode are done in the desktop app.
+
+### Desktop app
+
+The Flutter app connects to the running engine automatically (optional flags: `--data-dir <dir>`, `--port <port>`, and `--hidden` to start in the tray/menu bar). From the app you can view engine status, manage blocks and schedules, configure locks (including third-party passwords), complete emergency exits or fallback challenges, enable launch at login, and adjust upcoming-change notifications.
+
+## Uninstall and emergency exit
+
+### Development build
+
+- **Normal uninstall** (elevated PowerShell / `sudo`, refused if a lock is in force):
+  `verroudns-dev uninstall`
+- **Forced uninstall** (dev build only, ignores locks):
+  `verroudns-dev uninstall --force`
+- **Kill switch** (dev build only): create an empty file at:
+  - Windows: `C:\VerrouDNS-dev-killswitch`
+  - macOS: `/tmp/verroudns-killswitch`
+  On the next health tick (within 15 seconds), the engine restores DNS, firewall, and browser settings and stops, regardless of locks. Remove the file before reinstalling.
+
+### Final build
+
+- `verroudns uninstall` (elevated PowerShell / `sudo`) is **refused while any lock is in force**. Once no lock is in force (all locks expired, lifted via emergency exit, or suspended in *"Pendant les créneaux"* mode), `uninstall` restores the system, removes both services, and archives the data folder.
+- **Emergency exit:** Open the desktop app, select the locked block, and follow the exit steps configured when the lock was created (third-party password, text challenge, and/or countdown). If the lock was created with no emergency exit, you must wait until it ends.
+- **Degraded mode:** If the state file is damaged or unreadable, the engine refuses uninstallation for 24 hours measured on trusted time (2 minutes in dev builds).
+
+## Repository structure
+
+| Path | Description |
+|---|---|
+| `packages/core/` | Pure Dart library: block and schedule models, lock rules, NextDNS API client and profile reconciliation, trusted clock, release verification, and local API DTOs |
+| `daemon/` | Single `verroudns` executable: engine, local DNS/DoH server, Windows and macOS system adapters, cross guardian, installer/uninstaller, signed updater, and CLI client |
+| `app/` | Flutter desktop app (Windows and macOS): UI screens, tray/menu bar icon, single-instance guard, login item, and local API client |
+| `assets/` | Built-in block templates (`assets/templates/`) and always-blocked anti-bypass domains (`assets/anti_bypass.json`) |
+| `tool/` | Workspace scripts (`build.dart`, `check.dart`, `app_e2e.dart`, `fuzz.dart`, `embed_assets.dart`) |
+| `third_party/` | Instructions and SHA-256 verification for WinSW v2.12.0 on Windows (`third_party/winsw/README.md`) |
+| `.github/workflows/` | CI workflows for E2E system tests, desktop app tests, fuzzing, and template checks |
+
+## License
+
+[MIT](LICENSE).

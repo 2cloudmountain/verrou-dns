@@ -1,0 +1,33 @@
+name: verroudns_app
+description: VerrouDNS desktop app (Windows + macOS), a client of the local API.
+version: 0.0.1
+publish_to: none
+
+environment:
+  sdk: ^3.14.0
+  flutter: ">=3.50.0"
+
+resolution: workspace
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_riverpod: ^3.5.0
+  material_ui: ^1.13.0
+  meta: ^1.19.0
+  # 0.5.x: method-channel plugin. 0.6+ builds a native library from source
+  # through build hooks and changes every week (checked 2026-12-11).
+  tray_manager: ">=0.5.3 <0.6.0"
+  verroudns_core:
+    path: ../packages/core
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/tray/

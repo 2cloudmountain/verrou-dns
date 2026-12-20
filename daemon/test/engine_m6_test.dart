@@ -1,0 +1,74 @@
+import 'dart:async';
+
+import 'package:test/test.dart';
+import 'package:verroudns_daemon/verroudns_daemon.dart';
+
+import 'support/engine_fakes.dart';
+
+/// Engine additions for macOS (decision 011 §3–§4).
+void main() {
+  group('enforceSystem', () {
+    test(
+      'requests during a run ask for one more run, never two at once',
+      () async {
+        final system = _SlowSystem();
+        final h = await EngineHarness.create(system: system);
+        addTearDown(h.dispose);
+
+        final first = h.engine.enforceSystem();
+        final second = h.engine.enforceSystem();
+        final third = h.engine.enforceSystem();
+        system.release();
+        await Future.wait([first, second, third]);
+
+        expect(system.maxConcurrent, 1);
+        expect(system.runs, 2);
+      },
+    );
+
+    test('the adapter warning shows in the status', () async {
+      final system = _SlowSystem()
+        ..warning = 'Le résolveur par défaut du système vise 1.1.1.1'
+        ..release();
+      final h = await EngineHarness.create(system: system);
+      addTearDown(h.dispose);
+
+      await h.engine.enforceSystem();
+      expect(h.engine.status().systemError, contains('1.1.1.1'));
+    });
+  });
+}
+
+/// Counts runs; the first `enforce` waits for [release].
+final class _SlowSystem implements SystemAdapter {
+  final _gate = Completer<void>();
+  int runs = 0;
+  int _active = 0;
+  int maxConcurrent = 0;
+
+  void release() {
+    if (!_gate.isCompleted) _gate.complete();
+  }
+
+  @override
+  String get label => 'test';
+
+  @override
+  Set<String> protectedDomains = const {};
+
+  @override
+  String? warning;
+
+  @override
+  Future<List<String>> enforce() async {
+    runs++;
+    _active++;
+    if (_active > maxConcurrent) maxConcurrent = _active;
+    await _gate.future;
+    _active--;
+    return const [];
+  }
+
+  @override
+  Future<void> restore() async {}
+}

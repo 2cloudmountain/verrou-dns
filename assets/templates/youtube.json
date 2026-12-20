@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "youtube",
+  "name": "YouTube",
+  "description": "Site, applications, lecteur intégré et vidéos (y compris yt-dlp).",
+  "domains": [
+    "googlevideo.com",
+    "youtu.be",
+    "youtube-nocookie.com",
+    "youtube.com",
+    "youtube.googleapis.com",
+    "youtubei.googleapis.com",
+    "youtubekids.com",
+    "yt.be",
+    "yt3.ggpht.com",
+    "ytimg.com"
+  ]
+}

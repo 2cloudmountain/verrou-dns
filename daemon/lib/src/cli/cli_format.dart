@@ -1,0 +1,275 @@
+import 'package:verroudns_core/verroudns_core.dart';
+import 'package:verroudns_daemon/src/cli/update_command.dart';
+
+// French text output of the CLI, and parsing of its schedule and duration
+// arguments (decision 006 §7).
+
+const Map<Weekday, String> _dayNames = {
+  Weekday.monday: 'lun',
+  Weekday.tuesday: 'mar',
+  Weekday.wednesday: 'mer',
+  Weekday.thursday: 'jeu',
+  Weekday.friday: 'ven',
+  Weekday.saturday: 'sam',
+  Weekday.sunday: 'dim',
+};
+
+/// `02/12 15:04:05`, in the machine's local time (display only).
+String formatInstant(DateTime instant) {
+  final local = instant.toLocal();
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${two(local.day)}/${two(local.month)}/${local.year} '
+      '${two(local.hour)}:${two(local.minute)}:${two(local.second)}';
+}
+
+String formatDuration(Duration d) {
+  if (d.inSeconds < 60) return '${d.inSeconds} s';
+  if (d.inMinutes < 120 || d.inSeconds % 3600 != 0) {
+    return d.inSeconds % 60 == 0
+        ? '${d.inMinutes} min'
+        : '${d.inMinutes} min ${d.inSeconds % 60} s';
+  }
+  return '${d.inHours} h';
+}
+
+String formatSchedule(Schedule schedule) => switch (schedule) {
+  AlwaysSchedule() => 'toujours',
+  WeeklySchedule(:final days) =>
+    days.isEmpty
+        ? 'jamais'
+        : [
+            for (final day in Weekday.values)
+              if (days[day] case final ranges? when ranges.isNotEmpty)
+                '${_dayNames[day]} ${ranges.join(', ')}',
+          ].join(' ; '),
+};
+
+const Map<EngineMode, String> _modeLabels = {
+  EngineMode.notConfigured:
+      'pas encore configuré (le DNS local filtre les blocs actifs)',
+  EngineMode.normal: 'normal (NextDNS décide)',
+  EngineMode.apiAccessLost:
+      'accès à l’API NextDNS perdu (les blocs verrouillés sont filtrés '
+      'localement)',
+  EngineMode.fallback: 'MODE SECOURS',
+  EngineMode.degraded:
+      'DÉGRADÉ (état illisible : dernier profil NextDNS, lecture seule)',
+  EngineMode.unknown: 'inconnu (moteur plus récent que cette commande)',
+};
+
+String formatStatus(EngineStatus s) {
+  final trusted = s.trustedTime == null
+      ? 'pas d’heure fiable : les verrous ne peuvent pas expirer'
+      : 'heure fiable';
+  final nextDns = s.nextDnsReachable
+      ? 'joignable'
+      : 'INJOIGNABLE depuis ${formatInstant(s.nextDnsFailingSince ?? s.now)}';
+  final sync = s.lastSyncError != null
+      ? 'ERREUR — ${s.lastSyncError}'
+      : s.lastSyncAt != null
+      ? 'OK (${formatInstant(s.lastSyncAt!)})'
+      : 'pas encore faite';
+  final fallback = s.fallbackActiveUntil != null
+      ? 'ACTIF jusqu’au ${formatInstant(s.fallbackActiveUntil!)} '
+            '(amont : ${s.fallbackUpstream})'
+      : s.fallbackAvailable
+      ? 'disponible (dans l’application)'
+      : 'non disponible';
+  final systemError = s.systemError == null
+      ? ''
+      : ' — ERREUR : ${s.systemError}';
+  final degradedSince = s.degradedSince == null
+      ? 'heure fiable pas encore reçue'
+      : formatInstant(s.degradedSince!);
+  final blocks =
+      '${s.blockCount} (${s.activeBlockCount} actif(s), '
+      '${s.lockedBlockCount} verrouillé(s))';
+  final version = s.build > 0 ? '${s.version}+${s.build}' : s.version;
+  return [
+    'VerrouDNS $version (${s.buildMode}) — mode : ${_modeLabels[s.mode]}',
+    'Heure : ${formatInstant(s.now)} ($trusted)',
+    'Profil NextDNS : ${s.profileId ?? 'aucun (lancer « verroudns setup »)'}',
+    'NextDNS (DoH) : $nextDns',
+    'Réconciliation : $sync',
+    'Mode secours : $fallback',
+    'Système : ${s.systemAdapter}$systemError',
+    'Blocs : $blocks',
+    if (s.mode == EngineMode.degraded) 'Mode dégradé depuis : $degradedSince',
+    if (s.uninstalling) 'DÉSINSTALLATION EN COURS',
+    if (s.pendingUpdate case final pending?)
+      formatPendingUpdate(pending, s.lockedBlockCount > 0),
+  ].join('\n');
+}
+
+/// « verrouillé jusqu’au … » (mode B) or « verrouillé pendant les créneaux »
+/// (mode A).
+String formatLockTerm(Lock lock) {
+  final until = lock.until;
+  if (!lock.isDuringSlots) {
+    return 'verrouillé jusqu’au ${formatInstant(until!)}';
+  }
+  return [
+    'verrouillé pendant les créneaux',
+    if (lock.freezeBefore > Duration.zero)
+      'gel ${formatLockDuration(lock.freezeBefore)} avant',
+    if (until != null) 'fin le ${formatInstant(until)}',
+  ].join(', ');
+}
+
+String formatBlockLine(BlockView view) {
+  final b = view.block;
+  final lock = b.lock;
+  return [
+    b.id,
+    '« ${b.name} »',
+    if (!b.enabled)
+      '[désactivé]'
+    else if (view.active)
+      '[actif]'
+    else
+      '[inactif]',
+    if (lock != null) '[${formatLockTerm(lock)}]',
+    '${b.domains.length} domaine(s)',
+    formatSchedule(b.schedule),
+  ].join('  ');
+}
+
+String formatBlock(BlockView view) {
+  final b = view.block;
+  final lock = b.lock;
+  final lines = <String>[
+    'Bloc ${b.id} — « ${b.name} »',
+    'État : ${!b.enabled
+        ? 'désactivé'
+        : view.active
+        ? 'actif maintenant'
+        : 'inactif maintenant'}',
+    'Planning : ${formatSchedule(b.schedule)}',
+    if (view.nextTransitionAt != null)
+      'Prochain changement : ${formatInstant(view.nextTransitionAt!)}',
+    if (b.enableAt case final at?) 'Démarrage programmé : ${formatInstant(at)}',
+    if (b.pendingLock case final pending?) ...[
+      'Verrou programmé : à partir du ${formatInstant(pending.startsAt)}',
+      '  ${formatLockTerm(pending.lock)}',
+      '  Sortie de secours : ${_formatExit(pending.lock.exitPolicy)}',
+    ] else if (lock == null)
+      'Verrou : aucun'
+    else ...[
+      'Verrou : ${formatLockTerm(lock)}',
+      if (lock.isDuringSlots) _formatPhase(view),
+      '  Sortie de secours : ${_formatExit(lock.exitPolicy)}',
+      if (lock.exitState case CountdownRunning(:final endsAt))
+        '  Compte à rebours de sortie en cours : fin ${formatInstant(endsAt)}',
+    ],
+    'Domaines (${b.domains.length}) :',
+    for (final domain in b.domains) '  $domain',
+  ];
+  return lines.join('\n');
+}
+
+String _formatPhase(BlockView view) {
+  final state = view.lockInForce ? 'En vigueur' : 'Suspendu (modifiable)';
+  final change = view.lockPhaseChangeAt;
+  return change == null
+      ? '  $state'
+      : '  $state jusqu’au ${formatInstant(change)}';
+}
+
+String _formatExit(ExitPolicy policy) {
+  final parts = [
+    if (policy.password != null) 'mot de passe du tiers',
+    if (policy.randomTextLength case final length?)
+      'texte de $length caractères',
+    if (policy.countdown case final countdown?)
+      'compte à rebours de ${formatDuration(countdown)}',
+  ];
+  return parts.isEmpty ? 'aucune (attendre la fin)' : parts.join(' puis ');
+}
+
+String formatTemplate(BlockTemplate t) =>
+    '${t.id}  « ${t.name} »  ${t.domains.length} domaine(s)'
+    '${t.description.isEmpty ? '' : ' — ${t.description}'}';
+
+/// `10m`, `2h`, `1d`, `30s`.
+Duration parseDuration(String raw) {
+  final match = RegExp(r'^(\d+)\s*([smhdj])$').firstMatch(raw.trim());
+  if (match == null) {
+    throw FormatException(
+      'durée invalide « $raw » (exemples : 30s, 10m, 2h, 1d)',
+    );
+  }
+  final value = int.parse(match.group(1)!);
+  return switch (match.group(2)!) {
+    's' => Duration(seconds: value),
+    'm' => Duration(minutes: value),
+    'h' => Duration(hours: value),
+    _ => Duration(days: value),
+  };
+}
+
+/// An ISO 8601 instant with an explicit offset or `Z`.
+DateTime parseInstant(String raw) {
+  final parsed = DateTime.tryParse(raw.trim());
+  final explicit = RegExp(r'(Z|[+-]\d{2}:?\d{2})$').hasMatch(raw.trim());
+  if (parsed == null || !explicit) {
+    throw FormatException(
+      'date invalide « $raw » : format ISO 8601 avec fuseau attendu, '
+      'par exemple 2026-12-02T18:30:00+01:00',
+    );
+  }
+  return parsed.toUtc();
+}
+
+/// Builds a weekly schedule from `--range` values such as
+/// `mon-fri=09:00-17:00` or `sat,sun=22:00-02:00`.
+WeeklySchedule parseRanges(Iterable<String> values) {
+  final days = <Weekday, List<TimeRange>>{};
+  for (final value in values) {
+    final parts = value.split('=');
+    if (parts.length != 2) {
+      throw FormatException(
+        'plage invalide « $value » (exemple : mon-fri=09:00-17:00)',
+      );
+    }
+    final times = parts[1].split('-');
+    if (times.length != 2) {
+      throw FormatException(
+        'horaires invalides « ${parts[1]} » (exemple : 09:00-17:00)',
+      );
+    }
+    final range = TimeRange.parse(times[0].trim(), times[1].trim());
+    for (final day in _parseDays(parts[0])) {
+      (days[day] ??= []).add(range);
+    }
+  }
+  return WeeklySchedule(days);
+}
+
+List<Weekday> _parseDays(String spec) {
+  Weekday day(String key) {
+    for (final d in Weekday.values) {
+      if (d.jsonKey == key.trim().toLowerCase()) return d;
+    }
+    throw FormatException(
+      'jour invalide « $key » (mon, tue, wed, thu, fri, sat, sun)',
+    );
+  }
+
+  List<Weekday> interval(String item) {
+    final bounds = item.split('-');
+    if (bounds.length != 2) {
+      throw FormatException('intervalle de jours invalide « $item »');
+    }
+    final from = day(bounds[0]);
+    final to = day(bounds[1]);
+    if (to.index < from.index) {
+      throw FormatException('intervalle de jours inversé « $item »');
+    }
+    return Weekday.values.sublist(from.index, to.index + 1);
+  }
+
+  return [
+    for (final item in spec.split(','))
+      if (item.contains('-')) ...interval(item) else day(item),
+  ];
+}

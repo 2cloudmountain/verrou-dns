@@ -1,0 +1,13 @@
+name: verroudns_workspace
+description: Workspace root for VerrouDNS (core, daemon, app).
+publish_to: none
+
+environment:
+  sdk: ^3.13.0
+
+workspace:
+  - packages/core
+  - daemon
+  - app
+dev_dependencies:
+  very_good_analysis: ^11.0.0

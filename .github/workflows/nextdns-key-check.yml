@@ -1,0 +1,49 @@
+# Tells apart a rejected NextDNS key and a block of the runner's address
+# (both look like "NextDNS refuse cette clé API." in the engine). Prints
+# only the HTTP status, whether Cloudflare answered, and the API error
+# codes: never the key, never the list of profiles.
+name: nextdns-key-check
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/nextdns-key-check.yml
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: NextDNS API with the secret
+        env:
+          NEXTDNS_API_KEY: ${{ secrets.NEXTDNS_API_KEY }}
+        run: |
+          if [ -z "$NEXTDNS_API_KEY" ]; then
+            echo "secret NEXTDNS_API_KEY: empty or missing"; exit 1
+          fi
+          echo "secret NEXTDNS_API_KEY: present, ${#NEXTDNS_API_KEY} characters"
+          for key in secret none; do
+            if [ "$key" = secret ]; then auth=(-H "X-Api-Key: $NEXTDNS_API_KEY");
+            else auth=(-H "X-Api-Key: invalid-key-for-comparison"); fi
+            code=$(curl -s -o body.txt -D headers.txt -w '%{http_code}' \
+              "${auth[@]}" -H 'User-Agent: VerrouDNS/ci-key-check' \
+              https://api.nextdns.io/profiles)
+            server=$(grep -i '^server:' headers.txt | tr -d '\r' || true)
+            echo "[$key] HTTP $code, $server"
+            if [ "$code" != 200 ]; then
+              # Error bodies carry no secret: error codes or a Cloudflare page.
+              head -c 300 body.txt | tr -d '\n'; echo
+            fi
+            rm -f body.txt headers.txt
+          done

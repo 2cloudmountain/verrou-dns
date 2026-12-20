@@ -1,0 +1,26 @@
+# Dart / pub
+.dart_tool/
+build/
+*.dill
+
+# Flutter (app/, from M7)
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/ephemeral/
+app/**/Flutter/ephemeral/
+
+# IDE
+.idea/
+*.iml
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Secrets: never commit a NextDNS API key or a local API token
+.env
+.env.*
+*.token
+
+# WinSW binary: kept out of git, checked by SHA-256 (decision 007).
+third_party/winsw/*.exe

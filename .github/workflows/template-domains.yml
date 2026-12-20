@@ -1,0 +1,39 @@
+# Host names contacted by the services of the block templates (decision 001,
+# checklist m1.md part 2): a headless browser and yt-dlp on a disposable
+# GitHub-hosted runner, compared with assets/templates. Read-only, no secret.
+name: template-domains
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - assets/templates/**
+      - .github/ci/template-domains.mjs
+      - .github/workflows/template-domains.yml
+
+permissions:
+  contents: read
+
+jobs:
+  domains:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Chromium and yt-dlp
+        run: |
+          npm install --no-save --no-audit --no-fund playwright@1
+          npx playwright install --with-deps chromium
+          pipx install yt-dlp
+          yt-dlp --version
+
+      - name: Browse the services
+        run: node .github/ci/template-domains.mjs build/template-domains
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: template-domains
+          path: build/template-domains
+          if-no-files-found: warn

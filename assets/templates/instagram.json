@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "instagram",
+  "name": "Instagram",
+  "description": "Site, applications, médias et liens courts.",
+  "domains": [
+    "cdninstagram.com",
+    "ig.me",
+    "instagr.am",
+    "instagram.com"
+  ]
+}

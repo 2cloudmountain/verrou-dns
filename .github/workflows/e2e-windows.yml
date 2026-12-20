@@ -1,0 +1,311 @@
+# System test (decision 012) on a disposable GitHub-hosted Windows runner
+# (decision 016). Installs, attacks and uninstalls the dev build for real:
+# never point this at a self-hosted runner.
+name: e2e-windows
+
+on:
+  workflow_dispatch:
+  # About 8 min a run (16 min of the private repo's quota, Windows counts
+  # double): only when the engine, core or this workflow changes.
+  push:
+    branches: ['claude/**', 'fix/**', 'spike/**', 'ci/**']
+    paths:
+      - daemon/**
+      - packages/core/**
+      - tool/build.dart
+      - .github/workflows/e2e-windows.yml
+      - .github/ci/**
+      - '!.github/ci/template-domains.mjs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  e2e:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+
+      # subosito/flutter-action needs `unzip`, missing from the Windows
+      # Server 2025 image: clone the stable channel instead.
+      - name: Flutter (stable)
+        run: |
+          git clone --quiet --depth 1 --branch stable https://github.com/flutter/flutter.git C:\flutter
+          Add-Content $env:GITHUB_PATH 'C:\flutter\bin'
+          Add-Content $env:GITHUB_PATH 'C:\flutter\bin\cache\dart-sdk\bin'
+          C:\flutter\bin\flutter.bat --version
+
+      - name: WinSW v2.12.0 (checked by the build)
+        run: |
+          Invoke-WebRequest -UseBasicParsing `
+            -Uri https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW-x64.exe `
+            -OutFile third_party\winsw\WinSW-x64.exe
+
+      - name: Dependencies
+        run: flutter pub get
+
+      - name: Dev build
+        run: dart run tool/build.dart dev
+
+      - name: System test
+        # Shorter than the job: when the scenario hangs, the steps below
+        # (network state, evidence upload) still run (run 49886732506).
+        timeout-minutes: 30
+        env:
+          NEXTDNS_API_KEY: ${{ secrets.NEXTDNS_API_KEY }}
+        run: |
+          .\build\verroudns-e2e.exe run
+          $code = $LASTEXITCODE
+          Write-Output "verroudns-e2e exit code: $code"
+          exit $code
+
+      - name: Network state after the test
+        if: always()
+        run: |
+          Get-DnsClientServerAddress | Format-Table -AutoSize
+          Get-NetFirewallRule -Name 'VerrouDNS*' -ErrorAction SilentlyContinue |
+            Format-Table -AutoSize Name, Enabled, Direction, Action
+          Get-Service -Name 'VerrouDNS*' -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-windows
+          path: |
+            build/e2e
+            C:/ProgramData/VerrouDNS-dev/logs
+          if-no-files-found: warn
+
+  # Lock options (decision 020): during the time ranges, freeze, scheduled
+  # starts, on the real system, then a forced uninstall.
+  options:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Flutter (stable)
+        run: |
+          git clone --quiet --depth 1 --branch stable https://github.com/flutter/flutter.git C:\flutter
+          Add-Content $env:GITHUB_PATH 'C:\flutter\bin'
+          Add-Content $env:GITHUB_PATH 'C:\flutter\bin\cache\dart-sdk\bin'
+          C:\flutter\bin\flutter.bat --version
+
+      - name: WinSW v2.12.0 (checked by the build)
+        run: |
+          Invoke-WebRequest -UseBasicParsing `
+            -Uri https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW-x64.exe `
+            -OutFile third_party\winsw\WinSW-x64.exe
+
+      - name: Dependencies
+        run: flutter pub get
+
+      - name: Dev build
+        run: dart run tool/build.dart dev
+
+      - name: Lock options scenario
+        timeout-minutes: 30
+        env:
+          NEXTDNS_API_KEY: ${{ secrets.NEXTDNS_API_KEY }}
+        run: |
+          .\build\verroudns-e2e.exe options
+          $code = $LASTEXITCODE
+          Write-Output "verroudns-e2e options exit code: $code"
+          exit $code
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-windows-options
+          path: |
+            build/e2e
+            C:/ProgramData/VerrouDNS-dev/logs
+          if-no-files-found: warn
+
+  bypass:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Flutter (stable)
+        run: |
+          git clone --quiet --depth 1 --branch stable https://github.com/flutter/flutter.git C:\flutter
+          Add-Content $env:GITHUB_PATH 'C:\flutter\bin'
+          Add-Content $env:GITHUB_PATH 'C:\flutter\bin\cache\dart-sdk\bin'
+          C:\flutter\bin\flutter.bat --version
+
+      - name: WinSW v2.12.0 (checked by the build)
+        run: |
+          Invoke-WebRequest -UseBasicParsing `
+            -Uri https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW-x64.exe `
+            -OutFile third_party\winsw\WinSW-x64.exe
+
+      - name: Dependencies
+        run: flutter pub get
+
+      - name: Dev build
+        run: dart run tool/build.dart dev
+
+      - name: Bypass scenario
+        # Shorter than the job: when the scenario hangs, the steps below
+        # (network state, evidence upload) still run (run 49886732506).
+        timeout-minutes: 30
+        env:
+          NEXTDNS_API_KEY: ${{ secrets.NEXTDNS_API_KEY }}
+        run: |
+          .\build\verroudns-e2e.exe bypass
+          $code = $LASTEXITCODE
+          Write-Output "verroudns-e2e exit code: $code"
+          exit $code
+
+      - name: Network state after the test
+        if: always()
+        run: |
+          Get-DnsClientServerAddress | Format-Table -AutoSize
+          Get-NetFirewallRule -Name 'VerrouDNS*' -ErrorAction SilentlyContinue |
+            Format-Table -AutoSize Name, Enabled, Direction, Action
+          Get-Service -Name 'VerrouDNS*' -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-windows-bypass
+          path: |
+            build/e2e
+            C:/ProgramData/VerrouDNS-dev/logs
+          if-no-files-found: warn
+
+  # Locked update (decision 018): install build 1, then updates, delay
+  # under a lock, cancel, downgrade refused, rollback by the guardian, kill
+  # switch. No NextDNS key needed.
+  update:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Flutter (stable)
+        run: |
+          git clone --quiet --depth 1 --branch stable https://github.com/flutter/flutter.git C:\flutter
+          Add-Content $env:GITHUB_PATH 'C:\flutter\bin'
+          Add-Content $env:GITHUB_PATH 'C:\flutter\bin\cache\dart-sdk\bin'
+          C:\flutter\bin\flutter.bat --version
+
+      - name: WinSW v2.12.0 (checked by the build)
+        run: |
+          Invoke-WebRequest -UseBasicParsing `
+            -Uri https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW-x64.exe `
+            -OutFile third_party\winsw\WinSW-x64.exe
+
+      - name: Dependencies
+        run: flutter pub get
+
+      - name: Builds 1 to 3 and signed releases 2 to 4
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($n in 1, 2, 3) {
+            New-Item -ItemType Directory -Force "build\v$n" | Out-Null
+            dart compile exe daemon/bin/verroudns.dart -DVERROU_DEV=true "-DVERROU_BUILD=$n" -o "build\v$n\verroudns-dev.exe"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          Copy-Item third_party\winsw\WinSW-x64.exe build\v1\
+          foreach ($n in 2, 3) {
+            dart run daemon/tool/release.dart sign --mode=dev "--binary=build\v$n\verroudns-dev.exe" "--build=$n" "--out=build\release-v$n"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          # A signed release that never confirms (it is not VerrouDNS).
+          dart run daemon/tool/release.dart sign --mode=dev --binary=C:\Windows\System32\whoami.exe --build=4 --out=build\release-v4
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Update scenario
+        # Shorter than the job: when the scenario hangs, the steps below
+        # (network state, evidence upload) still run (run 49886732506).
+        timeout-minutes: 30
+        run: |
+          & .\.github\ci\update-e2e.ps1
+          exit $LASTEXITCODE
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-windows-update
+          path: C:/ProgramData/VerrouDNS-dev/logs
+          if-no-files-found: warn
+
+  # Update from the delivered V1 (`main`, state schema 1) to this branch
+  # (state schema 2) under a lock: the path of a real Mac.
+  update-from-main:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: main-src
+
+      - name: Flutter (stable)
+        run: |
+          git clone --quiet --depth 1 --branch stable https://github.com/flutter/flutter.git C:\flutter
+          Add-Content $env:GITHUB_PATH 'C:\flutter\bin'
+          Add-Content $env:GITHUB_PATH 'C:\flutter\bin\cache\dart-sdk\bin'
+          C:\flutter\bin\flutter.bat --version
+
+      - name: WinSW v2.12.0 (checked by the build)
+        run: |
+          Invoke-WebRequest -UseBasicParsing `
+            -Uri https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW-x64.exe `
+            -OutFile third_party\winsw\WinSW-x64.exe
+
+      - name: Build 1 from main, build 2 from this branch (signed)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force build\main, build\new | Out-Null
+          Push-Location main-src
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          dart compile exe daemon/bin/verroudns.dart -DVERROU_DEV=true -DVERROU_BUILD=1 -o ..\build\main\verroudns-dev.exe
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Pop-Location
+          Copy-Item third_party\winsw\WinSW-x64.exe build\main\
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          dart compile exe daemon/bin/verroudns.dart -DVERROU_DEV=true -DVERROU_BUILD=2 -o build\new\verroudns-dev.exe
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          dart run daemon/tool/release.dart sign --mode=dev --binary=build\new\verroudns-dev.exe --build=2 --out=build\release-new
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Update from main under a lock
+        timeout-minutes: 30
+        run: |
+          & .\.github\ci\update-from-main.ps1
+          exit $LASTEXITCODE
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-windows-update-from-main
+          path: C:/ProgramData/VerrouDNS-dev/logs
+          if-no-files-found: warn

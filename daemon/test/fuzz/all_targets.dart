@@ -1,0 +1,17 @@
+/// Every robustness target, for the long runner `daemon/tool/fuzz.dart`.
+library;
+
+import 'api_targets.dart';
+import 'challenge_targets.dart';
+import 'dns_targets.dart';
+import 'engine_model_targets.dart';
+import 'fuzz_harness.dart';
+import 'json_targets.dart';
+
+final allFuzzTargets = <FuzzTarget>[
+  ...dnsTargets,
+  ...apiTargets,
+  ...engineModelTargets,
+  ...challengeTargets,
+  ...jsonTargets,
+];

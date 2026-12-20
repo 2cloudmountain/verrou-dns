@@ -1,0 +1,182 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:verroudns_app/src/api/credentials.dart';
+import 'package:verroudns_core/verroudns_core.dart';
+
+/// The local API of the engine (PLAN §6), as the app sees it. The app never
+/// touches the system, the state files or NextDNS: everything goes through
+/// here. Every failure is an [ApiException] (status 0: engine unreachable).
+abstract interface class VerrouApi {
+  Future<EngineStatus> status();
+  Future<EngineStatus> setup(String apiKey);
+  Future<List<BlockTemplate>> templates();
+  Future<List<BlockView>> blocks();
+  Future<BlockView> createBlock(CreateBlockRequest request);
+  Future<BlockView> updateBlock(String id, UpdateBlockRequest request);
+  Future<void> deleteBlock(String id);
+  Future<BlockView> lock(String id, LockRequest request);
+  Future<BlockView> extendLock(String id, ExtendLockRequest request);
+
+  /// Removes a suspended "during the time ranges" lock, or cancels a
+  /// scheduled one.
+  Future<void> removeLock(String id);
+
+  /// Starts the early exit of a locked block: the third party's [password]
+  /// first when the lock has one, then a text challenge or the countdown.
+  Future<ExitStarted> startExit(String id, {String? password});
+
+  /// Cancels the running exit countdown.
+  Future<void> cancelExit(String id);
+
+  /// Starts the 500-character challenge of the fallback mode.
+  Future<ExitStarted> startFallback();
+
+  void close();
+}
+
+/// [VerrouApi] over HTTP on 127.0.0.1, with `dart:io` (no `Origin` header,
+/// `Host: 127.0.0.1:<port>`, as the engine requires).
+final class HttpVerrouApi implements VerrouApi {
+  HttpVerrouApi(this._credentials, {this.timeout = const Duration(seconds: 30)})
+    : _http = HttpClient()
+        ..userAgent = 'VerrouDNS-App/$kVerrouVersion'
+        // Never through a proxy from HTTP_PROXY: it would see the token.
+        ..findProxy = ((_) => 'DIRECT');
+
+  final CredentialsSource _credentials;
+  final Duration timeout;
+  final HttpClient _http;
+
+  @override
+  Future<EngineStatus> status() async =>
+      EngineStatus.fromJson(await _json('GET', 'status'));
+
+  @override
+  Future<EngineStatus> setup(String apiKey) async => EngineStatus.fromJson(
+    await _json('POST', 'setup', SetupRequest(apiKey).toJson()),
+  );
+
+  @override
+  Future<List<BlockTemplate>> templates() async =>
+      templateListFromJson(await _json('GET', 'templates'));
+
+  @override
+  Future<List<BlockView>> blocks() async =>
+      blockListFromJson(await _json('GET', 'blocks'));
+
+  @override
+  Future<BlockView> createBlock(CreateBlockRequest request) async =>
+      BlockView.fromJson(await _json('POST', 'blocks', request.toJson()));
+
+  @override
+  Future<BlockView> updateBlock(String id, UpdateBlockRequest request) async =>
+      BlockView.fromJson(
+        await _json('PATCH', 'blocks/${_id(id)}', request.toJson()),
+      );
+
+  @override
+  Future<void> deleteBlock(String id) => _send('DELETE', 'blocks/${_id(id)}');
+
+  @override
+  Future<BlockView> lock(String id, LockRequest request) async =>
+      BlockView.fromJson(
+        await _json('POST', 'blocks/${_id(id)}/lock', request.toJson()),
+      );
+
+  @override
+  Future<BlockView> extendLock(String id, ExtendLockRequest request) async =>
+      BlockView.fromJson(
+        await _json('PATCH', 'blocks/${_id(id)}/lock', request.toJson()),
+      );
+
+  @override
+  Future<void> removeLock(String id) =>
+      _send('DELETE', 'blocks/${_id(id)}/lock');
+
+  @override
+  Future<ExitStarted> startExit(String id, {String? password}) async =>
+      ExitStarted.fromJson(
+        await _json(
+          'POST',
+          'blocks/${_id(id)}/exit',
+          password == null ? null : ExitRequest(password: password).toJson(),
+        ),
+      );
+
+  @override
+  Future<void> cancelExit(String id) =>
+      _send('DELETE', 'blocks/${_id(id)}/exit');
+
+  @override
+  Future<ExitStarted> startFallback() async =>
+      ExitStarted.fromJson(await _json('POST', 'fallback'));
+
+  @override
+  void close() => _http.close(force: true);
+
+  static String _id(String id) => Uri.encodeComponent(id);
+
+  Future<JsonMap> _json(String method, String path, [JsonMap? body]) async {
+    final json = await _send(method, path, body);
+    if (json == null) {
+      throw ApiException(
+        0,
+        ApiError(ErrorCodes.internalError, 'Réponse vide du moteur.'),
+      );
+    }
+    return json;
+  }
+
+  Future<JsonMap?> _send(String method, String path, [JsonMap? body]) async {
+    final credentials = _credentials.read();
+    final url = Uri.parse(
+      'http://127.0.0.1:${credentials.port}$kApiPrefix/$path',
+    );
+    final int status;
+    final String text;
+    try {
+      final request = await _http.openUrl(method, url).timeout(timeout);
+      request.headers.set(
+        HttpHeaders.authorizationHeader,
+        'Bearer ${credentials.token}',
+      );
+      if (body != null) {
+        final bytes = utf8.encode(jsonEncode(body));
+        request.headers.contentType = ContentType.json;
+        request
+          ..contentLength = bytes.length
+          ..add(bytes);
+      }
+      final response = await request.close().timeout(timeout);
+      status = response.statusCode;
+      text = await utf8.decodeStream(response).timeout(timeout);
+    } on Object catch (e) {
+      throw ApiException(
+        0,
+        ApiError(
+          ErrorCodes.daemonUnreachable,
+          'Le moteur VerrouDNS ne répond pas sur 127.0.0.1:${credentials.port} '
+          '(est-il lancé ?). Détail : $e',
+        ),
+      );
+    }
+    final JsonMap? json;
+    try {
+      json = text.isEmpty ? null : asJsonMap(jsonDecode(text), 'reply');
+    } on FormatException {
+      throw ApiException(
+        status,
+        ApiError(ErrorCodes.internalError, 'Réponse illisible du moteur.'),
+      );
+    }
+    if (status >= 200 && status < 300) return json;
+    throw ApiException(
+      status,
+      json != null && json['error'] != null
+          ? ApiError.fromJson(json)
+          : ApiError(ErrorCodes.internalError, 'Réponse HTTP $status.'),
+    );
+  }
+}

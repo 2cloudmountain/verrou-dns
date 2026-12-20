@@ -1,0 +1,20 @@
+# Shared by every package of the workspace (the analyzer walks up the tree).
+include: package:very_good_analysis/analysis_options.yaml
+
+analyzer:
+  language:
+    strict-casts: true
+    strict-inference: true
+    strict-raw-types: true
+  exclude:
+    - build/**
+    - "**/build/**"
+
+linter:
+  rules:
+    # Personal project: requiring a doc comment on every public member is noise.
+    # Domain rules in `core` are still expected to be documented.
+    public_member_api_docs: false
+    # Pushes the Dart 3.13 `new(...)` constructor shorthand. We keep the
+    # classic `ClassName(...)` syntax, familiar and used across Flutter docs.
+    unnecessary_type_name_in_constructor: false

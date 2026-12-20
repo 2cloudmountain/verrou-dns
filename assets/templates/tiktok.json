@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "tiktok",
+  "name": "TikTok",
+  "description": "Site, applications et CDN (certains CDN sont partagés avec d’autres apps ByteDance).",
+  "domains": [
+    "byteoversea.com",
+    "ibytedtos.com",
+    "ibyteimg.com",
+    "muscdn.com",
+    "musical.ly",
+    "tiktok.com",
+    "tiktokcdn-eu.com",
+    "tiktokcdn-us.com",
+    "tiktokcdn.com",
+    "tiktokv.com",
+    "tiktokv.eu",
+    "tiktokv.us",
+    "tiktokw.eu",
+    "tiktokw.us",
+    "ttwstatic.com"
+  ]
+}
