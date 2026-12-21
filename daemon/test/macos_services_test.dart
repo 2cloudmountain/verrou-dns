@@ -59,6 +59,30 @@ void main() {
       expect(plist, contains('VerrouDNS-dev/logs/engine.log'));
       expect(plist, isNot(contains('UserName')));
     });
+
+    test("raises the open files limit of both jobs above launchd's 256 "
+        '(descriptor leak, 2026-12-21), in a valid plist', () async {
+      final layout = MacLayout(dev: true);
+      for (final job in LaunchdJob.values) {
+        final plist = launchdPlist(job, layout);
+        expect(
+          plist,
+          contains(
+            '<key>SoftResourceLimits</key>\n'
+            '  <dict>\n'
+            '    <key>NumberOfFiles</key>\n'
+            '    <integer>4096</integer>\n'
+            '  </dict>',
+          ),
+        );
+        if (!Platform.isMacOS) continue;
+        final dir = Directory.systemTemp.createTempSync('plist');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final file = File('${dir.path}/job.plist')..writeAsStringSync(plist);
+        final lint = await Process.run('/usr/bin/plutil', ['-lint', file.path]);
+        expect(lint.exitCode, 0, reason: '${lint.stdout}${lint.stderr}');
+      }
+    });
   });
 
   group('launchctl output', () {

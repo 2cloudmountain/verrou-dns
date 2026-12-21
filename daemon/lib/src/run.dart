@@ -31,6 +31,7 @@ import 'package:verroudns_daemon/src/storage/engine_config.dart';
 import 'package:verroudns_daemon/src/storage/secret_store.dart';
 import 'package:verroudns_daemon/src/storage/state_store.dart';
 import 'package:verroudns_daemon/src/system/command_runner.dart';
+import 'package:verroudns_daemon/src/system/descriptor_watch.dart';
 import 'package:verroudns_daemon/src/system/macos/launchd.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_cli.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_host.dart';
@@ -56,6 +57,10 @@ const int exitUnavailable = 69;
 /// restarts it; launchd restarts it anyway (`KeepAlive`).
 const int exitRestartForUpdate = 75;
 const int exitIoError = 74;
+
+/// The engine ran out of file descriptors and stopped so that its service
+/// starts it again (`EX_OSERR`, see [DescriptorWatch]).
+const int exitOutOfDescriptors = 71;
 const int exitConfig = 78;
 
 /// How often the engine retries to bind port 53 (decision 008).
@@ -423,8 +428,29 @@ Future<int> runEngine(
         if (!interrupted.isCompleted) interrupted.complete();
       }),
   ];
-  await Future.any([engine.done, interrupted.future]);
+  // A descriptor leak must not leave every app without DNS for hours: the
+  // engine stops and launchd starts it again (2026-12-21).
+  final exhausted = Completer<void>();
+  final descriptors = Platform.isWindows
+      ? null
+      : (DescriptorWatch(
+          onExhausted: () {
+            logger.error(
+              'run',
+              'Plus aucun descripteur de fichier libre (« Too many open '
+                  'files ») : arrêt du moteur pour qu’il soit relancé.',
+            );
+            // Stopping may itself need descriptors and hang: leave anyway.
+            Timer(
+              const Duration(seconds: 20),
+              () => exit(exitOutOfDescriptors),
+            );
+            if (!exhausted.isCompleted) exhausted.complete();
+          },
+        )..start());
+  await Future.any([engine.done, interrupted.future, exhausted.future]);
   logger.info('run', 'Arrêt du moteur…');
+  descriptors?.stop();
   stopExtras?.call();
   for (final subscription in signals) {
     await subscription.cancel();
@@ -434,6 +460,7 @@ Future<int> runEngine(
   await engine.stop();
   timeProbe.close();
   logger.info('run', 'Moteur arrêté.');
+  if (exhausted.isCompleted) return exitOutOfDescriptors;
   return engine.restartRequested ? exitRestartForUpdate : 0;
 }
 

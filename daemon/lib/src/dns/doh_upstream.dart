@@ -46,6 +46,10 @@ final class DohUpstream implements DnsUpstream {
   late HttpClient _client;
   bool _closed = false;
 
+  /// Clients replaced after a failure, force-closed once their in-flight
+  /// calls had [timeout] to finish (or at [close]).
+  final _retired = <HttpClient>{};
+
   HttpClient _newClient() => HttpClient()
     ..userAgent = null
     // Straight to the bootstrap IPs, never through a proxy.
@@ -79,18 +83,25 @@ final class DohUpstream implements DnsUpstream {
     }
   }
 
+  /// A failed or timed-out call is aborted: otherwise its request keeps
+  /// waiting for an answer that never comes and its socket stays open for
+  /// good (the engine ran out of descriptors, 2026-12-21).
   Future<Uint8List> _attempt(Uint8List query, Duration budget) async {
     final client = _client;
+    final call = _Call();
     try {
-      return await _exchange(client, query).timeout(budget);
+      return await _exchange(client, query, call).timeout(budget);
     } on UpstreamException {
+      call.abort();
       rethrow;
     } on TimeoutException catch (e) {
+      call.abort();
       debugLog?.call('${endpoint.url.host}: timeout after $timeout');
       _resetClientIfSame(client);
       throw UpstreamException('$label: timeout after $timeout', e);
     } on Object catch (e) {
       // SocketException, HandshakeException, HttpException...
+      call.abort();
       debugLog?.call('${endpoint.url.host}: ${e.runtimeType}: $e');
       _resetClientIfSame(client);
       throw _TransportFailure(UpstreamException('$label: $e', e));
@@ -99,14 +110,26 @@ final class DohUpstream implements DnsUpstream {
 
   /// Drops idle pooled sockets after a transport or timeout failure (for
   /// instance after a VPN or route change) without aborting in-flight calls.
+  /// The old client is force-closed after [timeout]: by then every call on
+  /// it has ended (each has at most [timeout]), and anything still open
+  /// there is a leftover.
   void _resetClientIfSame(HttpClient failed) {
     if (_closed || !identical(_client, failed)) return;
     _client = _newClient();
     failed.close();
+    _retired.add(failed);
+    Timer(timeout, () {
+      if (_retired.remove(failed)) failed.close(force: true);
+    });
   }
 
-  Future<Uint8List> _exchange(HttpClient client, Uint8List query) async {
+  Future<Uint8List> _exchange(
+    HttpClient client,
+    Uint8List query,
+    _Call call,
+  ) async {
     final request = await client.postUrl(endpoint.url);
+    call.started(request);
     request.headers
       ..set(HttpHeaders.contentTypeHeader, _mediaType)
       ..set(HttpHeaders.acceptHeader, _mediaType)
@@ -151,6 +174,27 @@ final class DohUpstream implements DnsUpstream {
   void close() {
     _closed = true;
     _client.close(force: true);
+    for (final client in _retired) {
+      client.close(force: true);
+    }
+    _retired.clear();
+  }
+}
+
+/// One call's request, to abort it after a failure or a timeout, even when
+/// the request only exists after the call gave up.
+final class _Call {
+  HttpClientRequest? _request;
+  bool _aborted = false;
+
+  void started(HttpClientRequest request) {
+    _request = request;
+    if (_aborted) request.abort();
+  }
+
+  void abort() {
+    _aborted = true;
+    _request?.abort();
   }
 }
 

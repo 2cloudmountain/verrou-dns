@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:verroudns_daemon/src/net/raw_socket_adapter.dart';
+
 /// Connects to a server by IP address, without any DNS lookup (decision 004).
 ///
 /// Used as `HttpClient.connectionFactory`: for an `https` URL it opens TCP to
@@ -43,55 +45,81 @@ final class BootstrapConnector {
     int? proxyPort,
   ) async {
     var cancelled = false;
-    ConnectionTask<Socket>? current;
-    final socket = _connect(url, () => cancelled, (task) => current = task);
+    void Function()? abortAttempt;
+    final socket = _connect(
+      url,
+      () => cancelled,
+      (abort) => abortAttempt = abort,
+    );
     return ConnectionTask.fromSocket(socket, () {
       cancelled = true;
-      current?.cancel();
+      abortAttempt?.call();
     });
   }
 
+  /// Tries each address in turn. The TLS handshake runs on a [RawSocket]
+  /// kept here, so a handshake that times out or is cancelled really closes
+  /// its socket: with `SecureSocket.secure` it could not be closed and
+  /// leaked for good (a peer that accepts TCP and stays silent, 2026-12-21).
   Future<Socket> _connect(
     Uri url,
     bool Function() isCancelled,
-    void Function(ConnectionTask<Socket>) onAttempt,
+    void Function(void Function() abort) onAttempt,
   ) async {
     // Short error -> addresses that failed with it: one readable line in the
     // engine log, even with every address down (2026-12-14).
     final errors = <String, List<String>>{};
     for (final address in List.of(_addresses)) {
       if (isCancelled()) break;
-      Socket? socket;
+      RawSocket? raw;
       try {
         final attemptWatch = Stopwatch()..start();
-        final task = await Socket.startConnect(address, url.port);
-        onAttempt(task);
-        socket = await task.socket.timeout(
+        final task = await RawSocket.startConnect(address, url.port);
+        onAttempt(task.cancel);
+        raw = await task.socket.timeout(
           timeoutPerAddress,
           onTimeout: () {
             task.cancel();
             throw TimeoutException('connect', timeoutPerAddress);
           },
         );
+        final connected = raw;
+        // Closing the socket frees it, but the handshake future then never
+        // completes: the handshake also races this cancellation.
+        final abandoned = Completer<RawSocket>();
+        onAttempt(() {
+          unawaited(_closeQuietly(connected));
+          if (!abandoned.isCompleted) {
+            abandoned.completeError(
+              const SocketException('connection cancelled'),
+            );
+          }
+        });
+        if (isCancelled()) throw const SocketException('connection cancelled');
         final remaining = timeoutPerAddress - attemptWatch.elapsed;
         if (url.scheme == 'https' && remaining <= Duration.zero) {
           throw TimeoutException('tls', timeoutPerAddress);
         }
-        final connected = url.scheme == 'https'
-            ? await SecureSocket.secure(
-                socket,
-                host: url.host,
-                context: _context,
-              ).timeout(remaining)
-            : socket;
+        final ready = url.scheme == 'https'
+            ? await Future.any<RawSocket>([
+                RawSecureSocket.secure(
+                  raw,
+                  host: url.host,
+                  context: _context,
+                ).timeout(remaining),
+                abandoned.future,
+              ])
+            : raw;
+        if (isCancelled()) throw const SocketException('connection cancelled');
         _prefer(address);
         debugLog?.call(
           'connected ${address.address}:${url.port} (SNI ${url.host}) '
           'in ${attemptWatch.elapsedMilliseconds} ms',
         );
-        return connected;
+        return RawSocketAdapter(ready);
       } on Object catch (e) {
-        socket?.destroy();
+        if (raw != null) await _closeQuietly(raw);
+        if (isCancelled()) break;
         _demote(address);
         debugLog?.call(
           'connect ${address.address}:${url.port} (SNI ${url.host}) '
@@ -109,6 +137,15 @@ final class BootstrapConnector {
           ? 'connection cancelled'
           : 'no bootstrap address reachable for ${url.host} ($summary)',
     );
+  }
+
+  /// Closes the TCP socket under a handshake in progress, which ends it.
+  static Future<void> _closeQuietly(RawSocket raw) async {
+    try {
+      await raw.close();
+    } on Object {
+      // Already closed.
+    }
   }
 
   void _prefer(InternetAddress address) {

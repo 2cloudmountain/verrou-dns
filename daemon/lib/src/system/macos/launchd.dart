@@ -13,6 +13,12 @@ const String kLaunchctl = '/bin/launchctl';
 /// Exit code of `launchctl print` for a service that is not loaded.
 const int kLaunchctlNotFound = 113;
 
+/// Open files allowed to each job. launchd's default (256) was reached by
+/// a descriptor leak (2026-12-21); a leak is fixed in the code, this only
+/// gives room to bursts. Takes effect when launchd loads the plist again
+/// (install, reboot).
+const int kLaunchdNumberOfFiles = 4096;
+
 /// The plist of [job] (root:wheel 644 in `/Library/LaunchDaemons`).
 String launchdPlist(LaunchdJob job, MacLayout layout) {
   String esc(String s) => s
@@ -37,6 +43,11 @@ ${[for (final a in arguments) '    <string>${esc(a)}</string>'].join('\n')}
   <true/>
   <key>ThrottleInterval</key>
   <integer>5</integer>
+  <key>SoftResourceLimits</key>
+  <dict>
+    <key>NumberOfFiles</key>
+    <integer>$kLaunchdNumberOfFiles</integer>
+  </dict>
   <key>ProcessType</key>
   <string>Interactive</string>
   <key>StandardOutPath</key>

@@ -39,21 +39,30 @@ final class IoHttpTransport implements ClosableHttpTransport {
   final HttpClient _client;
   final Duration timeout;
 
+  /// A request that fails or times out is aborted: otherwise it keeps
+  /// waiting for an answer that never comes, and its socket stays open for
+  /// good (the engine ran out of descriptors, 2026-12-21).
   @override
   Future<HttpReply> send(HttpCall call) async {
+    var failed = false;
+    HttpClientRequest? request;
+    // A request opened after its timeout is aborted as soon as it exists.
+    final opening = _client.openUrl(call.method, call.url).then((opened) {
+      request = opened;
+      if (failed) opened.abort();
+      return opened;
+    });
     try {
-      final request = await _client
-          .openUrl(call.method, call.url)
-          .timeout(timeout);
-      call.headers.forEach(request.headers.set);
+      final opened = await opening.timeout(timeout);
+      call.headers.forEach(opened.headers.set);
       final body = call.body;
       if (body != null) {
         final bytes = utf8.encode(body);
-        request
+        opened
           ..contentLength = bytes.length
           ..add(bytes);
       }
-      final response = await request.close().timeout(timeout);
+      final response = await opened.close().timeout(timeout);
       final text = await utf8.decodeStream(response).timeout(timeout);
       final headers = <String, String>{};
       response.headers.forEach((name, values) {
@@ -64,14 +73,21 @@ final class IoHttpTransport implements ClosableHttpTransport {
         headers: headers,
         body: text,
       );
-    } on TimeoutException catch (e) {
-      throw TransportException('timeout after $timeout', e);
-    } on SocketException catch (e) {
-      throw TransportException(e.message, e);
-    } on HandshakeException catch (e) {
-      throw TransportException('TLS: ${e.message}', e);
-    } on HttpException catch (e) {
-      throw TransportException(e.message, e);
+    } on Object catch (e) {
+      failed = true;
+      request?.abort();
+      opening.ignore();
+      switch (e) {
+        case TimeoutException():
+          throw TransportException('timeout after $timeout', e);
+        case SocketException(:final message):
+          throw TransportException(message, e);
+        case HandshakeException(:final message):
+          throw TransportException('TLS: $message', e);
+        case HttpException(:final message):
+          throw TransportException(message, e);
+      }
+      rethrow;
     }
   }
 
