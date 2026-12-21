@@ -124,6 +124,23 @@ void main() {
       expect(readClientToken(paths.clientToken), first);
     });
 
+    test(
+      'an unreadable token file reads as missing, not as a crash',
+      () {
+        paths.adminToken
+          ..createSync(recursive: true)
+          ..writeAsStringSync('secret-token');
+        Process.runSync('chmod', ['000', paths.adminToken.path]);
+        addTearDown(
+          () => Process.runSync('chmod', ['600', paths.adminToken.path]),
+        );
+
+        expect(readClientToken(paths.adminToken), isNull);
+      },
+      testOn: 'mac-os || linux',
+      skip: _isRoot ? 'root reads any file' : false,
+    );
+
     test('tokensEqual compares exactly', () {
       expect(tokensEqual('abc', 'abc'), isTrue);
       expect(tokensEqual('abc', 'abd'), isFalse);
@@ -203,3 +220,8 @@ void main() {
     });
   });
 }
+
+/// Root ignores file modes, so the unreadable-file test cannot run.
+final bool _isRoot =
+    !Platform.isWindows &&
+    (Process.runSync('id', ['-u']).stdout as String).trim() == '0';

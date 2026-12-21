@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:verroudns_daemon/src/system/command_runner.dart';
 import 'package:verroudns_daemon/src/system/file_hash.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_layout.dart';
+import 'package:verroudns_daemon/src/update/update_manager.dart';
 
 // The two LaunchDaemons and the cross guardian on macOS (decision 011 §2
 // and §5).
@@ -11,6 +12,12 @@ const String kLaunchctl = '/bin/launchctl';
 
 /// Exit code of `launchctl print` for a service that is not loaded.
 const int kLaunchctlNotFound = 113;
+
+/// Open files allowed to each job. launchd's default (256) was reached by
+/// a descriptor leak (2026-12-21); a leak is fixed in the code, this only
+/// gives room to bursts. Takes effect when launchd loads the plist again
+/// (install, reboot).
+const int kLaunchdNumberOfFiles = 4096;
 
 /// The plist of [job] (root:wheel 644 in `/Library/LaunchDaemons`).
 String launchdPlist(LaunchdJob job, MacLayout layout) {
@@ -36,6 +43,11 @@ ${[for (final a in arguments) '    <string>${esc(a)}</string>'].join('\n')}
   <true/>
   <key>ThrottleInterval</key>
   <integer>5</integer>
+  <key>SoftResourceLimits</key>
+  <dict>
+    <key>NumberOfFiles</key>
+    <integer>$kLaunchdNumberOfFiles</integer>
+  </dict>
   <key>ProcessType</key>
   <string>Interactive</string>
   <key>StandardOutPath</key>
@@ -179,8 +191,12 @@ final class LaunchdGuard {
     final exe = File(layout.installedExecutable);
     final spare = File(layout.spareExecutable);
     // A replaced binary is put back too, not only a missing one (decision
-    // 015, F14); compared once a minute, hashing costs.
-    if (exe.existsSync() && _checks++ % filesEvery == 0) {
+    // 015, F14); compared once a minute, hashing costs. Not during an
+    // update: it rewrites the spare copy then the binary, and the update
+    // watch puts the previous version back if the new one fails.
+    if (exe.existsSync() &&
+        _checks++ % filesEvery == 0 &&
+        !UpdatePaths(layout.dataPaths).pending.existsSync()) {
       final wanted = await hashFile(spare);
       if (wanted != null && await hashFile(exe) != wanted) {
         final stamp = DateTime.now().toUtc().millisecondsSinceEpoch;

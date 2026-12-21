@@ -20,7 +20,13 @@ String loadOrCreateClientToken(File file, Random random) {
 /// The token stored in [file], or `null` when missing or empty.
 String? readClientToken(File file) {
   if (!file.existsSync()) return null;
-  final token = file.readAsStringSync().trim();
+  final String token;
+  try {
+    token = file.readAsStringSync().trim();
+  } on FileSystemException {
+    // Not readable by this user (the admin token without sudo).
+    return null;
+  }
   return token.isEmpty ? null : token;
 }
 

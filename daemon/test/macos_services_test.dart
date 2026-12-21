@@ -9,6 +9,7 @@ import 'package:verroudns_daemon/src/system/command_runner.dart';
 import 'package:verroudns_daemon/src/system/macos/launchd.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_layout.dart';
 import 'package:verroudns_daemon/src/system/macos/network_watcher.dart';
+import 'package:verroudns_daemon/src/update/update_manager.dart';
 
 import 'support/mac_fakes.dart';
 
@@ -57,6 +58,30 @@ void main() {
       expect(plist, contains('<key>KeepAlive</key>\n  <true/>'));
       expect(plist, contains('VerrouDNS-dev/logs/engine.log'));
       expect(plist, isNot(contains('UserName')));
+    });
+
+    test("raises the open files limit of both jobs above launchd's 256 "
+        '(descriptor leak, 2026-12-21), in a valid plist', () async {
+      final layout = MacLayout(dev: true);
+      for (final job in LaunchdJob.values) {
+        final plist = launchdPlist(job, layout);
+        expect(
+          plist,
+          contains(
+            '<key>SoftResourceLimits</key>\n'
+            '  <dict>\n'
+            '    <key>NumberOfFiles</key>\n'
+            '    <integer>4096</integer>\n'
+            '  </dict>',
+          ),
+        );
+        if (!Platform.isMacOS) continue;
+        final dir = Directory.systemTemp.createTempSync('plist');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final file = File('${dir.path}/job.plist')..writeAsStringSync(plist);
+        final lint = await Process.run('/usr/bin/plutil', ['-lint', file.path]);
+        expect(lint.exitCode, 0, reason: '${lint.stdout}${lint.stderr}');
+      }
     });
   });
 
@@ -202,6 +227,28 @@ void main() {
           .map((f) => File(f.path).readAsStringSync());
       expect(aside, ['patched']);
       expect(logs, contains(contains('binaire remplacé')));
+    });
+
+    test('a binary that differs from its spare copy is left alone while an '
+        'update is in progress, then put back once it is over', () async {
+      final pending = UpdatePaths(layout.dataPaths).pending
+        ..createSync(recursive: true)
+        ..writeAsStringSync('{}');
+      File(layout.installedExecutable).writeAsStringSync('new release');
+
+      await guard.check(LaunchdJob.engine);
+
+      expect(
+        File(layout.installedExecutable).readAsStringSync(),
+        'new release',
+      );
+      expect(logs, isNot(contains(contains('binaire remplacé'))));
+
+      pending.deleteSync();
+      for (var i = 1; i <= LaunchdGuard.filesEvery; i++) {
+        await guard.check(LaunchdJob.engine);
+      }
+      expect(File(layout.installedExecutable).readAsStringSync(), 'binaire');
     });
 
     test('an edited plist is rewritten', () async {

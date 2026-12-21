@@ -4,6 +4,7 @@ import 'package:verroudns_daemon/src/system/file_hash.dart';
 import 'package:verroudns_daemon/src/system/windows/windows_api.dart';
 import 'package:verroudns_daemon/src/system/windows/windows_layout.dart';
 import 'package:verroudns_daemon/src/system/windows/winsw.dart';
+import 'package:verroudns_daemon/src/update/update_manager.dart';
 
 /// Cross guardian (PLAN §5.4, decision 009 §4): the guardian watches the
 /// engine service and the engine watches the guardian, every 5 s. A stopped
@@ -125,7 +126,10 @@ final class ServiceGuard {
     final name = target.nameIn(layout);
     final spare = layout.dataPaths.bin.path;
     final spareExe = File('$spare\\${layout.executableName}');
-    final spareHash = await hashFile(spareExe);
+    // Not during an update: it rewrites the spare copy then the binary,
+    // and the update watch puts the previous version back if needed.
+    final updating = UpdatePaths(layout.dataPaths).pending.existsSync();
+    final spareHash = updating ? null : await hashFile(spareExe);
     if (spareHash != null) {
       final installed = File(layout.installedExecutable);
       if (await hashFile(installed) != spareHash) {
