@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:verroudns_core/verroudns_core.dart';
 import 'package:verroudns_daemon/src/storage/data_paths.dart';
+import 'package:verroudns_daemon/src/storage/state_store.dart';
+import 'package:verroudns_daemon/src/system/binary_files.dart';
 import 'package:verroudns_daemon/src/system/file_hash.dart';
 
 // Locked update, option B (docs/propositions/mise-a-jour-v1.md, decision
@@ -100,7 +102,8 @@ final class UpdateManager {
     Future<String?> Function(File file)? hashFile,
     Stopwatch? sinceStart,
   }) : hashFile = hashFile ?? sha256Of,
-       _sinceStart = sinceStart ?? (Stopwatch()..start());
+       _sinceStart = sinceStart ?? (Stopwatch()..start()),
+       _startedPending = paths.pending.existsSync();
 
   final UpdatePaths paths;
   final ReleaseInstaller installer;
@@ -122,7 +125,18 @@ final class UpdateManager {
   /// Runs since this engine started.
   final Stopwatch _sinceStart;
 
+  /// An update waited for its confirmation when this engine started, and has
+  /// not been settled by it.
+  bool _startedPending;
+
   bool _applying = false;
+
+  /// The binaries are being replaced now.
+  bool get isApplying => _applying;
+
+  /// The guardian took the update back while this engine was starting: the
+  /// previous version is about to run again, with what it needs.
+  bool get rolledBack => _startedPending && !paths.pending.existsSync();
 
   /// Applying now, or applied and not yet confirmed by the new engine.
   bool get inProgress => _applying || paths.pending.existsSync();
@@ -243,9 +257,9 @@ final class UpdateManager {
       await _deleteDir(previous);
       await previous.create(recursive: true);
       final oldBinary = File(_child(previous, exe));
-      await installer.spareExecutable.copy(oldBinary.path);
+      await copyToDisk(installer.spareExecutable, oldBinary);
       if (paths.data.state.existsSync()) {
-        await paths.data.state.copy(paths.stateBefore.path);
+        await copyToDisk(paths.data.state, paths.stateBefore);
       }
       await _writeJson(paths.pending, {
         'from': current.toJson(),
@@ -317,6 +331,7 @@ final class UpdateManager {
   /// guardian then puts the previous version back.
   Future<String?> confirmStartup({required bool degraded}) async {
     final pending = _readJson(paths.pending);
+    if (rolledBack) return 'Mise à jour reprise par le gardien.';
     if (pending == null && !paths.pending.existsSync()) {
       await _rememberHighest(current);
       return null;
@@ -325,12 +340,14 @@ final class UpdateManager {
     try {
       to = ReleaseVersion.fromJson(asJsonMap(pending?['to'], 'to'));
     } on Object {
-      await _deleteFile(paths.pending);
+      await _settlePending();
       return 'pending.json illisible : supprimé.';
     }
     if (to != current) {
-      // The previous binary runs again (put back by the guardian).
-      await _deleteFile(paths.pending);
+      // The previous binary runs again: put back by the guardian, or never
+      // replaced because the installation was cut short.
+      await _putPreviousBack(pending!);
+      await _settlePending();
       _record('Mise à jour $to non validée : $current tourne.');
       return 'Mise à jour $to non validée : $current tourne.';
     }
@@ -339,7 +356,7 @@ final class UpdateManager {
           'automatique par le gardien).';
     }
     await _rememberHighest(current);
-    await _deleteFile(paths.pending);
+    await _settlePending();
     await _deleteFile(paths.stateBefore);
     _record('Mise à jour $current validée.');
     try {
@@ -351,6 +368,30 @@ final class UpdateManager {
   }
 
   // --- Internals ----------------------------------------------------------
+
+  Future<void> _settlePending() async {
+    await _deleteFile(paths.pending);
+    _startedPending = false;
+  }
+
+  /// An installation cut between the spare copy and the installed binary
+  /// leaves the new version as the spare one: the next try would keep it as
+  /// the « previous » version, and a failed update could not be undone.
+  Future<void> _putPreviousBack(JsonMap pending) async {
+    final ReleaseVersion from;
+    try {
+      from = ReleaseVersion.fromJson(asJsonMap(pending['from'], 'from'));
+    } on Object {
+      return;
+    }
+    final previous = File(_child(paths.previous, installer.executableName));
+    // Another version was installed by hand since: it stays.
+    if (from != current || !previous.existsSync()) return;
+    if (await hashFile(previous) == await hashFile(installer.spareExecutable)) {
+      return;
+    }
+    await installer.putInPlace(previous, _record);
+  }
 
   void _refuseIfUnavailable(UpdateContext context) {
     final violations = validateUpdateContext(
@@ -567,6 +608,21 @@ final class UpdateWatch {
     }
   }
 
+  /// The state of before the update, with the locks set or extended since: a
+  /// rollback never shortens a lock.
+  String _stateToRestore() {
+    final before = paths.stateBefore.readAsStringSync();
+    try {
+      final merged = mergeBackupLocks(EngineState.parse(before), [
+        EngineState.parse(paths.data.state.readAsStringSync()),
+      ]);
+      return merged.restored.isEmpty ? before : merged.state.encode();
+    } on Object {
+      // The newer version may write a state this one cannot read.
+      return before;
+    }
+  }
+
   /// Puts back `update\previous\` and `state-before.json`.
   Future<void> rollBack(void Function(String) log) async {
     final previous = File(
@@ -584,7 +640,10 @@ final class UpdateWatch {
     }
     await installer.putInPlace(previous, log);
     if (paths.stateBefore.existsSync()) {
-      await paths.stateBefore.copy(paths.data.state.path);
+      final state = paths.data.state;
+      final temp = File('${state.path}.tmp');
+      await temp.writeAsString(_stateToRestore(), flush: true);
+      await temp.rename(state.path);
       await paths.stateBefore.delete();
     }
     await paths.pending.delete();
