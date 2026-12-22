@@ -6,6 +6,9 @@ import 'dart:typed_data';
 import 'package:verroudns_core/verroudns_core.dart';
 import 'package:verroudns_daemon/src/api/api_server.dart';
 import 'package:verroudns_daemon/src/assets/assets.dart';
+import 'package:verroudns_daemon/src/bypass/bypass_list_manager.dart';
+import 'package:verroudns_daemon/src/bypass/bypass_list_source.dart';
+import 'package:verroudns_daemon/src/bypass/bypass_list_store.dart';
 import 'package:verroudns_daemon/src/challenge/challenge_image.dart';
 import 'package:verroudns_daemon/src/dns/dns_cache.dart';
 import 'package:verroudns_daemon/src/dns/dns_message.dart';
@@ -357,6 +360,17 @@ Future<int> runEngine(
       ),
     },
     trustedTimeProbe: probeTime,
+    bypassList: BypassListManager(
+      store: BypassListStore(paths.bypassList),
+      // Cloudflare then Google, not NextDNS: its denylist would stop the
+      // download when a block names GitHub.
+      source: HttpBypassListSource(
+        resolvers: [for (final e in config.fallbackEndpoints) upstreamFor(e)],
+      ),
+      monotonic: monotonic,
+      now: () => clock.bestEffortNow,
+      log: logger.forComponent('liste'),
+    ),
     log: logger.forComponent('engine'),
   );
 
@@ -368,6 +382,8 @@ Future<int> runEngine(
     log: logger.forComponent('dns'),
     onError: engine.reportListenerError,
   );
+  // Before the first query: no answer goes out unfiltered at startup.
+  engine.loadFilters();
   if (!await listener.start()) {
     err.writeln(
       'Port DNS ${host.dnsPort} indisponible : ${listener.lastError}',

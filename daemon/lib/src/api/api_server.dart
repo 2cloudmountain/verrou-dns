@@ -209,6 +209,18 @@ final class ApiServer {
       case ['fallback']:
         _allow(method, ['POST']);
         return (HttpStatus.ok, (await engine.startFallback()).toJson());
+      case ['vpn']:
+        // The rules of `core` decide: no admin token, like the blocks.
+        _allow(method, ['GET', 'PUT', 'DELETE']);
+        switch (method) {
+          case 'GET':
+            return (HttpStatus.ok, engine.vpnView().toJson());
+          case 'PUT':
+            final body = SetVpnRequest.fromJson(await _body(request));
+            return (HttpStatus.ok, (await engine.setVpn(body)).toJson());
+          default:
+            return (HttpStatus.ok, (await engine.cancelVpnChange()).toJson());
+        }
       case ['uninstall']:
         _allow(method, ['POST']);
         _checkAdmin(request);

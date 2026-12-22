@@ -28,8 +28,13 @@ abstract interface class DnsControl {
   /// Back to NextDNS after the fallback mode.
   void leaveFallback();
 
-  /// Domains the local server blocks itself (`null`: none, NextDNS decides).
+  /// Domains of the active blocks, blocked by the local server (`null`:
+  /// none).
   void setLocalFilter(Set<String>? domains);
+
+  /// Domains of the downloaded anti-bypass list, exceptions taken out
+  /// (`null`: no list). Already normalized.
+  void setBypassFilter(Set<String>? domains);
 
   void clearCache();
 
@@ -172,6 +177,13 @@ final class ResolverDnsControl implements DnsControl {
     resolver.localFilter = domains == null || domains.isEmpty
         ? null
         : DomainSetFilter(domains);
+  }
+
+  @override
+  void setBypassFilter(Set<String>? domains) {
+    resolver.bypassFilter = domains == null
+        ? null
+        : DomainSetFilter.normalized(domains);
   }
 
   @override

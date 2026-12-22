@@ -186,6 +186,13 @@ EngineState randomState(Random r) => EngineState(
   ],
   lastKnownTrustedTime: r.chance(0.5) ? monday(9) : null,
   nextDnsProfileId: r.chance(0.7) ? r.pick(const ['abc123', 'x1']) : null,
+  vpnId: r.pick(const [kNoVpnId, 'surfshark', 'nordvpn', 'unknown-vpn']),
+  vpnChange: r.chance(0.3)
+      ? VpnChange(
+          vpnId: 'mullvad',
+          requestedAt: r.chance(0.5) ? monday(9) : null,
+        )
+      : null,
 );
 
 /// Valid JSON values to damage, one per codec family.

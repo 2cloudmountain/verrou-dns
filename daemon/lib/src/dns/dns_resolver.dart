@@ -14,8 +14,11 @@ enum DnsOutcome {
   /// Blocked by the anti-bypass list (always on, PLAN §4.4).
   blockedAntiBypass,
 
-  /// Blocked by the optional local filter (fallback and API-loss modes).
+  /// Blocked by the local filter: a domain of an active block.
   blockedLocally,
+
+  /// Blocked by the downloaded anti-bypass list (decision 024).
+  blockedByBypassList,
 
   /// Served from the cache.
   cached,
@@ -50,14 +53,16 @@ final class DnsQueryEvent {
 /// Answers DNS queries (PLAN §5.1). Transport-agnostic and free of `dart:io`:
 /// the sockets live in `DnsServer`.
 ///
-/// Order: anti-bypass list → local filter → cache → upstream. A blocked name
-/// gets NXDOMAIN (decision 004). The upstream is interchangeable at runtime.
+/// Order: anti-bypass list → local filter (blocks) → downloaded list →
+/// cache → upstream. A blocked name gets NXDOMAIN (decision 004). The upstream
+/// is interchangeable at runtime.
 final class DnsResolver {
   DnsResolver({
     required this._upstream,
     required this.cache,
     FilterSource? antiBypass,
     this.localFilter,
+    this.bypassFilter,
     this.maxTtl = const Duration(minutes: 5),
     this.maxUdpPayload = 1232,
     this.onQuery,
@@ -103,10 +108,13 @@ final class DnsResolver {
     cache.clear();
   }
 
-  /// The optional local filter, used in fallback and API-loss modes
-  /// (`null`: NextDNS alone decides). Checked before the cache, so a change
-  /// applies to the next query.
+  /// The domains of the active blocks (`null`: none). Checked before the
+  /// cache, so a change applies to the next query.
   FilterSource? localFilter;
+
+  /// The downloaded anti-bypass list, exceptions taken out (`null`: none).
+  /// Checked after [localFilter]: a block always wins over an exception.
+  FilterSource? bypassFilter;
 
   /// Answers [message]. Returns `null` when nothing should be sent back
   /// (a response, or garbage without a usable header).
@@ -133,6 +141,10 @@ final class DnsResolver {
     }
     if (localFilter?.blocks(name) ?? false) {
       _emit(query.question, DnsOutcome.blockedLocally);
+      return query.emptyResponse(DnsRcode.nxDomain);
+    }
+    if (bypassFilter?.blocks(name) ?? false) {
+      _emit(query.question, DnsOutcome.blockedByBypassList);
       return query.emptyResponse(DnsRcode.nxDomain);
     }
 

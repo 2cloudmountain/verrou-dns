@@ -15,6 +15,10 @@ final class DomainSetFilter implements FilterSource {
   DomainSetFilter(Iterable<String> domains)
     : _domains = Set.unmodifiable(domains.map(Domains.normalize));
 
+  /// [domains] already normalized: used for large lists, not checked again.
+  DomainSetFilter.normalized(Set<String> domains)
+    : _domains = Set.unmodifiable(domains);
+
   /// Blocks nothing.
   DomainSetFilter.empty() : _domains = const {};
 

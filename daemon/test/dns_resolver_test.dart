@@ -81,6 +81,26 @@ void main() {
     expect((await ask('youtube.com')).rcode, DnsRcode.noError);
   });
 
+  test('the downloaded list comes after the blocks and before the cache; '
+      'subdomains are covered', () async {
+    await ask('vpn.example');
+    resolver
+      ..localFilter = DomainSetFilter(['both.example'])
+      ..bypassFilter = DomainSetFilter.normalized({
+        'both.example',
+        'vpn.example',
+      });
+
+    final info = await ask('vpn.example');
+    expect(info.rcode, DnsRcode.nxDomain);
+    expect(events.last.outcome, DnsOutcome.blockedByBypassList);
+    await ask('api.vpn.example');
+    expect(events.last.outcome, DnsOutcome.blockedByBypassList);
+    await ask('both.example');
+    expect(events.last.outcome, DnsOutcome.blockedLocally);
+    expect(upstream.received, hasLength(1));
+  });
+
   test('serves the second identical query from the cache', () async {
     await ask('example.com');
     await ask('example.com', id: 2);

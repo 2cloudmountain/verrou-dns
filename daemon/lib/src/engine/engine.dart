@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:verroudns_core/verroudns_core.dart';
+import 'package:verroudns_daemon/src/bypass/bypass_list_manager.dart';
+import 'package:verroudns_daemon/src/bypass/bypass_list_store.dart';
 import 'package:verroudns_daemon/src/dns/doh_endpoint.dart';
 import 'package:verroudns_daemon/src/engine/block_service.dart';
 import 'package:verroudns_daemon/src/engine/challenge_manager.dart';
@@ -70,6 +72,7 @@ final class Engine {
     this.uninstaller,
     this.updates,
     this.trustedTimeProbe,
+    this.bypassList,
     this.zone = const SystemTimeZone(),
     this.passwordIterations = ExitPassword.defaultIterations,
     void Function(String message)? log,
@@ -110,6 +113,10 @@ final class Engine {
   /// NextDNS, so no answer brings the time, and the uninstallation delay
   /// would never elapse (decision 015, F4).
   final Future<void> Function()? trustedTimeProbe;
+
+  /// The downloaded anti-bypass list (decision 024), `null` in tests that do
+  /// not need it.
+  final BypassListManager? bypassList;
   final TimeZoneResolver zone;
 
   /// PBKDF2 iterations of new exit passwords (tests use few).
@@ -126,6 +133,10 @@ final class Engine {
   /// around the failure count.
   Future<void> _passwordTail = Future<void>.value();
   Set<String>? _lastLockedInForce;
+  bool _filtersLoaded = false;
+
+  /// What the bypass filter in place was made of.
+  (BypassList?, String?)? _bypassFilterKey;
 
   bool _started = false;
   bool _closed = false;
@@ -203,9 +214,31 @@ final class Engine {
 
   // --- Lifecycle ------------------------------------------------------------
 
+  /// Reads the saved anti-bypass list and puts the filters in place. Called
+  /// before the DNS server opens, so that no query is answered unfiltered
+  /// at startup; [start] does it otherwise.
+  void loadFilters() {
+    if (_filtersLoaded) return;
+    _filtersLoaded = true;
+    bypassList
+      ?..load()
+      ..onChanged = _onBypassListChanged;
+    final time = _time;
+    final current = blocks.settle(_state, time);
+    dns.setLocalFilter(_localFilter(current, time));
+    _applyBypassFilter(current);
+  }
+
+  void _onBypassListChanged() {
+    if (_closed) return;
+    refresh();
+    _emitIfStatusChanged();
+  }
+
   /// Loads the API key and bootstrap addresses, applies the system settings,
   /// then starts the loops.
   Future<void> start() async {
+    loadFilters();
     _started = true;
     nextDns.useApiKey(await secrets.readApiKey());
     _bootstrap = bootstrapStore?.load() ?? {};
@@ -250,6 +283,7 @@ final class Engine {
     ]) {
       timer?.cancel();
     }
+    bypassList?.close();
     await _syncLoop;
     await _queue;
     nextDns.close();
@@ -305,6 +339,7 @@ final class Engine {
       // ignore: avoid_redundant_argument_values
       build: kVerrouBuild,
       pendingUpdate: _pendingUpdate(),
+      bypassList: bypassList?.status,
     );
   }
 
@@ -407,6 +442,53 @@ final class Engine {
           : 'Verrou programmé annulé : $id.',
     );
     return _view(block, _time);
+  }
+
+  // --- « Mon VPN » (decision 024) -----------------------------------------
+
+  VpnView vpnView() {
+    final current = state;
+    final change = current.vpnChange;
+    return VpnView(
+      current: VpnChoice.of(current.vpnId),
+      pending: change == null
+          ? null
+          : PendingVpnView(
+              vpn: VpnChoice.of(change.vpnId),
+              requestedAt: change.requestedAt,
+              readyAt: vpnChangeReadyAt(current),
+            ),
+      choices: [
+        VpnChoice.of(kNoVpnId),
+        for (final vpn in kKnownVpns) VpnChoice.of(vpn.id),
+      ],
+    );
+  }
+
+  /// Allows another VPN: at once, or after the delay while a lock is in
+  /// force (rules of `core`).
+  Future<VpnView> setVpn(SetVpnRequest request) async {
+    final after = await _mutate((s, t) {
+      final next = blocks.setVpn(s, request.vpnId, t);
+      return (next, next);
+    });
+    final change = after.vpnChange;
+    _log(
+      change == null
+          ? 'VPN autorisé : ${vpnName(after.vpnId)}.'
+          : 'Changement de VPN demandé sous verrou : '
+                '${vpnName(change.vpnId)} (effet : '
+                '${vpnChangeReadyAt(after) ?? 'délai lancé dès l’heure '
+                        'fiable'}).',
+    );
+    return vpnView();
+  }
+
+  /// Cancels the waiting change of VPN.
+  Future<VpnView> cancelVpnChange() async {
+    await _mutate((s, t) => (blocks.cancelVpn(s, t), null));
+    _log('Changement de VPN en attente annulé.');
+    return vpnView();
   }
 
   static String _describeLock(Lock lock) => lock.isDuringSlots
@@ -837,7 +919,7 @@ final class Engine {
   // --- Loops --------------------------------------------------------------
 
   /// Re-evaluates schedules and locks: removes expired locks, updates the
-  /// local filter, clears the DNS cache and asks for a reconciliation when
+  /// filters, clears the DNS cache and asks for a reconciliation when
   /// the desired denylist changed, ends an expired fallback, then arms the
   /// timer for the next known event.
   void refresh() {
@@ -860,6 +942,9 @@ final class Engine {
         if (block.enableAt != null && after?.enableAt == null) {
           _log('Démarrage programmé : bloc ${block.id} activé.');
         }
+      }
+      if (_state.vpnChange != null && settled.vpnChange == null) {
+        _log('Changement de VPN appliqué : ${vpnName(settled.vpnId)}.');
       }
       changed = true;
       _settling = true;
@@ -899,6 +984,10 @@ final class Engine {
     }
 
     dns.setLocalFilter(_localFilter(settled, time));
+    if (_applyBypassFilter(settled)) {
+      dns.clearCache();
+      changed = true;
+    }
     if (_started) {
       _armRefreshTimer(settled, time);
       _updateCountdownTicker(settled);
@@ -974,6 +1063,8 @@ final class Engine {
       return;
     }
     await enforceSystem();
+    // In the background: a slow download must not delay the kill switch.
+    bypassList?.tick();
     if (!clock.hasTrustedTime) {
       try {
         await trustedTimeProbe?.call();
@@ -1112,28 +1203,33 @@ final class Engine {
     if (_started && !_closed) unawaited(_guard('réconciliation', reconcile));
   }
 
+  /// Every active block, locked or not, whatever NextDNS does (decision
+  /// 024): the dashboard, a deleted profile or a revoked key lift nothing.
   Set<String>? _localFilter(EngineState current, EvaluationTime time) {
-    final bool Function(Block) include;
-    switch (mode) {
-      case EngineMode.degraded:
-        // The blocks are unknown: the frozen profile is all there is.
-        return null;
-      case EngineMode.normal || EngineMode.apiAccessLost:
-        // Locked blocks never depend on the NextDNS profile alone: the
-        // dashboard, a deleted profile or a revoked key must not lift them,
-        // not even for one reconciliation interval (decision 015, F2).
-        include = (b) => b.isLocked;
-      // `unknown` is never the engine's own mode; filtering everything is
-      // the fail-closed choice.
-      case EngineMode.fallback ||
-          EngineMode.notConfigured ||
-          EngineMode.unknown:
-        include = (_) => true;
-    }
+    // The blocks are unknown: the frozen profile is all there is.
+    if (isDegraded) return null;
     return {
       for (final block in current.blocks)
-        if (include(block) && isBlockActive(block, time)) ...block.domains,
+        if (isBlockActive(block, time)) ...block.domains,
     };
+  }
+
+  /// Puts the anti-bypass list in place, without the exceptions and the
+  /// chosen VPN. Returns whether the filter changed.
+  bool _applyBypassFilter(EngineState current) {
+    final list = bypassList?.list;
+    // Degraded: the choice is unknown, no VPN is allowed (fail-closed).
+    final vpn = isDegraded ? null : vpnById(current.vpnId);
+    final key = (list, vpn?.id);
+    final previous = _bypassFilterKey;
+    if (key == previous) return false;
+    _bypassFilterKey = key;
+    // Without a list before nor now, there is nothing to filter.
+    if (list == null && previous?.$1 == null) return false;
+    dns.setBypassFilter(
+      list == null ? null : applyBypassExceptions(list.domains, vpn),
+    );
+    return true;
   }
 
   void _armRefreshTimer(EngineState current, EvaluationTime time) {
@@ -1162,6 +1258,7 @@ final class Engine {
       consider(block.pendingLock?.startsAt, now);
       consider(block.enableAt, now);
     }
+    if (trusted != null) consider(vpnChangeReadyAt(current), trusted);
     final remaining = health.fallbackRemaining;
     if (remaining != null && remaining < delay) {
       delay = remaining.isNegative ? Duration.zero : remaining;
@@ -1323,6 +1420,7 @@ final class Engine {
     _state.nextDnsProfileId,
     clock.hasTrustedTime,
     _pendingUpdate()?.toJson(),
+    bypassList?.status.toJson(),
   ].join('|');
 
   Future<void> _guard(String what, Future<void> Function() action) async {

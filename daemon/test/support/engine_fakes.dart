@@ -5,6 +5,7 @@ import 'package:verroudns_core/verroudns_core.dart';
 import 'package:verroudns_daemon/src/update/update_manager.dart';
 import 'package:verroudns_daemon/verroudns_daemon.dart';
 
+import 'bypass_fakes.dart';
 import 'test_log.dart';
 
 /// A system clock the test sets at will.
@@ -97,6 +98,7 @@ final class FakeDns implements DnsControl {
   String? profileId;
   bool profileSet = false;
   Set<String>? filter;
+  Set<String>? bypassFilter;
   int cacheClears = 0;
   int connectionResets = 0;
   String? fallbackLabel;
@@ -130,6 +132,9 @@ final class FakeDns implements DnsControl {
   @override
   void setLocalFilter(Set<String>? domains) =>
       filter = domains == null || domains.isEmpty ? null : {...domains};
+
+  @override
+  void setBypassFilter(Set<String>? domains) => bypassFilter = domains;
 
   @override
   void clearCache() => cacheClears++;
@@ -183,6 +188,7 @@ final class EngineHarness {
     this.systemOverride,
     this.trustedTimeProbe,
     this.updates,
+    this.bypassSource,
   }) : paths = DataPaths(dir),
        secrets = MemorySecretStore(apiKey) {
     store = StateStore(paths);
@@ -201,6 +207,7 @@ final class EngineHarness {
     SystemAdapter? system,
     Future<void> Function(EngineHarness h)? trustedTimeProbe,
     UpdateManager? updates,
+    FakeBypassListSource? bypassSource,
   }) async {
     final dir = await Directory.systemTemp.createTemp('verroudns_engine_');
     final h = EngineHarness._(
@@ -218,6 +225,7 @@ final class EngineHarness {
       systemOverride: system,
       trustedTimeProbe: trustedTimeProbe,
       updates: updates,
+      bypassSource: bypassSource,
     );
     if (trustedTime) h.clock.recordServerTime(monday(10));
     h.build(state ?? EngineState.initial());
@@ -243,6 +251,9 @@ final class EngineHarness {
   final DegradedMode? degraded;
   final Uninstaller? uninstaller;
   final UpdateManager? updates;
+
+  /// The engine gets a list manager on this source when given.
+  final FakeBypassListSource? bypassSource;
   final MemorySecretStore secrets;
   late StateStore store;
   late TrustedClock clock;
@@ -278,6 +289,16 @@ final class EngineHarness {
       updates: updates,
       trustedTimeProbe: switch (trustedTimeProbe) {
         final probe? => () => probe(this),
+        null => null,
+      },
+      bypassList: switch (bypassSource) {
+        final source? => BypassListManager(
+          store: BypassListStore(paths.bypassList),
+          source: source,
+          monotonic: monotonic,
+          now: () => clock.bestEffortNow,
+          log: logs.add,
+        ),
         null => null,
       },
       zone: const FixedOffsetZone(),

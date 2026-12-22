@@ -20,7 +20,8 @@ final class BlockService {
   final List<BlockTemplate> templates;
 
   /// [state] with every expired lock removed and every due scheduled start
-  /// applied (decision 020). Returns [state] itself when nothing changes.
+  /// applied (decision 020), and a due change of VPN (decision 024). Returns
+  /// [state] itself when nothing changes.
   EngineState settle(EngineState state, EvaluationTime time) {
     final blocks = [
       for (final b in state.blocks)
@@ -30,8 +31,31 @@ final class BlockService {
       for (var i = 0; i < blocks.length; i++)
         if (!identical(blocks[i], state.blocks[i])) i,
     ].isNotEmpty;
-    return changed ? state.copyWith(blocks: blocks) : state;
+    final settled = changed ? state.copyWith(blocks: blocks) : state;
+    return settleVpnChange(
+      settled,
+      anyLocked: _anyLocked(settled, time),
+      trustedNow: time.trustedNow,
+    );
   }
+
+  static bool _anyLocked(EngineState state, EvaluationTime time) =>
+      state.blocks.any((b) => isLockInForce(b, time.trustedNow));
+
+  /// Chooses the VPN to allow (« Mon VPN »); see [requestVpn].
+  EngineState setVpn(EngineState state, String vpnId, EvaluationTime time) {
+    final current = settle(state, time);
+    return requestVpn(
+      current,
+      vpnId,
+      anyLocked: _anyLocked(current, time),
+      trustedNow: time.trustedNow,
+    );
+  }
+
+  /// Drops the waiting change of VPN.
+  EngineState cancelVpn(EngineState state, EvaluationTime time) =>
+      cancelVpnChange(settle(state, time));
 
   static Block _settleOne(Block block, DateTime? trustedNow, DateTime now) {
     final started = applyScheduledStarts(block, now);

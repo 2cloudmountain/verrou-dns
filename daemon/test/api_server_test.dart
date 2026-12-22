@@ -352,6 +352,55 @@ void main() {
       expect(calls, isEmpty);
     });
 
+    test('vpn: read, choose, wait under a lock, cancel, refusals', () async {
+      var (status, body) = await call('GET', '/v1/vpn');
+      expect(status, 200);
+      expect(VpnView.fromJson(body!).current.id, 'surfshark');
+      expect(VpnView.fromJson(body).choices.first.id, kNoVpnId);
+
+      (status, body) = await call('PUT', '/v1/vpn', body: {'vpn': 'mullvad'});
+      expect(status, 200);
+      expect(VpnView.fromJson(body!).current.name, 'Mullvad');
+
+      (status, body) = await call('PUT', '/v1/vpn', body: {'vpn': 'my.proxy'});
+      expect((status, errorCode(body)), (400, ErrorCodes.invalidVpn));
+      (status, body) = await call('PUT', '/v1/vpn', body: const {});
+      expect((status, errorCode(body)), (400, ErrorCodes.badRequest));
+      (status, body) = await call('DELETE', '/v1/vpn');
+      expect((status, errorCode(body)), (409, ErrorCodes.vpnNothingPending));
+      (status, _) = await call('POST', '/v1/vpn');
+      expect(status, 405);
+
+      await call(
+        'POST',
+        '/v1/blocks',
+        body: {
+          'id': 'yt',
+          'name': 'YouTube',
+          'domains': ['youtube.com'],
+        },
+      );
+      await h.engine.lockBlock(
+        'yt',
+        LockRequest(
+          duration: const Duration(minutes: 5),
+          exitPolicy: ExitPolicy.none(),
+        ),
+      );
+      (status, body) = await call('PUT', '/v1/vpn', body: {'vpn': 'nordvpn'});
+      expect(status, 200);
+      var view = VpnView.fromJson(body!);
+      expect(view.current.id, 'mullvad');
+      expect(view.pending!.vpn.id, 'nordvpn');
+      expect(view.pending!.readyAt, isNotNull);
+
+      (status, body) = await call('DELETE', '/v1/vpn');
+      view = VpnView.fromJson(body!);
+      expect(status, 200);
+      expect(view.pending, isNull);
+      expect(view.current.id, 'mullvad');
+    });
+
     test('fallback is refused while NextDNS answers', () async {
       final (status, body) = await call('POST', '/v1/fallback');
 

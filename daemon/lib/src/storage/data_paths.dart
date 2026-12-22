@@ -64,6 +64,9 @@ final class DataPaths {
   /// Known IP addresses of NextDNS hosts (a cache).
   File get bootstrap => _file('bootstrap.json');
 
+  /// Last accepted anti-bypass list (a cache, decision 024).
+  File get bypassList => _file('bypass-list.json');
+
   /// Optional owner settings (reference points, fallback DoH).
   File get config => _file('config.json');
 

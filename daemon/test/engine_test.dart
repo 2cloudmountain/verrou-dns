@@ -472,23 +472,21 @@ void main() {
       );
     });
 
-    test(
-      'setup stores the key, creates the profile and lets NextDNS decide',
-      () async {
-        await h.setUpNextDns();
+    test('setup stores the key and creates the profile; the local DNS still '
+        'filters the active blocks', () async {
+      await h.setUpNextDns();
 
-        expect(h.secrets.apiKey, 'good-key');
-        expect(h.gateway.syncs.single, {
-          'googlevideo.com': true,
-          'youtube.com': true,
-        });
-        expect(h.engine.state.nextDnsProfileId, 'prof1');
-        expect(StateStore(h.paths).load().nextDnsProfileId, 'prof1');
-        expect(h.dns.profileId, 'prof1');
-        expect(h.engine.mode, EngineMode.normal);
-        expect(h.dns.filter, isNull);
-      },
-    );
+      expect(h.secrets.apiKey, 'good-key');
+      expect(h.gateway.syncs.single, {
+        'googlevideo.com': true,
+        'youtube.com': true,
+      });
+      expect(h.engine.state.nextDnsProfileId, 'prof1');
+      expect(StateStore(h.paths).load().nextDnsProfileId, 'prof1');
+      expect(h.dns.profileId, 'prof1');
+      expect(h.engine.mode, EngineMode.normal);
+      expect(h.dns.filter, {'googlevideo.com', 'youtube.com'});
+    });
 
     test('a schedule transition clears the cache and reconciles', () async {
       await h.engine.updateBlock(
@@ -514,7 +512,7 @@ void main() {
     });
 
     test(
-      '10 min of refused access: locked active blocks filtered locally',
+      '10 min of refused access: every active block filtered locally',
       () async {
         // Final-build limits: the lock must outlast the 10 minutes.
         await h.dispose();
@@ -533,15 +531,15 @@ void main() {
         await h.engine.reconcile();
 
         expect(h.engine.mode, EngineMode.apiAccessLost);
-        expect(h.dns.filter, {'googlevideo.com', 'youtube.com'});
+        expect(h.dns.filter, {'a.fr', 'googlevideo.com', 'youtube.com'});
         expect(h.engine.status().lastSyncError, contains('refuse'));
 
         h.gateway.failure = null;
         await h.engine.reconcile();
         expect(h.engine.mode, EngineMode.normal);
-        // Still filtered in the normal mode: a locked block never depends
-        // on the profile alone (decision 015, F2).
-        expect(h.dns.filter, {'googlevideo.com', 'youtube.com'});
+        // Still filtered in the normal mode: no block depends on the
+        // profile (decisions 015, F2, and 024).
+        expect(h.dns.filter, {'a.fr', 'googlevideo.com', 'youtube.com'});
       },
     );
 
@@ -569,28 +567,34 @@ void main() {
       expect(h.engine.mode, EngineMode.normal);
     });
 
-    test('normal mode: locked active blocks are filtered locally, the '
-        'others are left to NextDNS (decision 015, F2)', () async {
+    test('normal mode: every active block is filtered locally, locked or '
+        'not (decision 024)', () async {
       await h.engine.createBlock(
         CreateBlockRequest(id: 'news', name: 'Actu', domains: const ['a.fr']),
       );
       await h.setUpNextDns();
       expect(h.engine.mode, EngineMode.normal);
-      expect(h.dns.filter, isNull, reason: 'nothing is locked');
+      const all = {'a.fr', 'googlevideo.com', 'youtube.com'};
+      expect(h.dns.filter, all, reason: 'nothing is locked');
 
       await h.engine.lockBlock('yt', lockFor(const Duration(minutes: 5)));
-      expect(h.dns.filter, {'googlevideo.com', 'youtube.com'});
+      expect(h.dns.filter, all);
 
       // The dashboard (or a deleted profile, a revoked key, a blocked API)
-      // changes nothing for the locked block.
+      // changes nothing.
       h.gateway.failure = NextDnsNetworkError('API blocked');
       await h.engine.reconcile();
+      expect(h.dns.filter, all);
+
+      // An inactive block is not filtered.
+      await h.engine.updateBlock('news', UpdateBlockRequest(enabled: false));
       expect(h.dns.filter, {'googlevideo.com', 'youtube.com'});
 
-      // An inactive locked block is not filtered (its schedule decides).
+      // The end of a lock leaves its block active, hence filtered.
       h.advance(const Duration(minutes: 6));
       h.engine.refresh();
-      expect(h.dns.filter, isNull, reason: 'the 5-minute lock ended');
+      expect(h.engine.state.blockById('yt')!.isLocked, isFalse);
+      expect(h.dns.filter, {'googlevideo.com', 'youtube.com'});
     });
   });
 
@@ -662,7 +666,7 @@ void main() {
 
         expect(h.engine.mode, EngineMode.normal);
         expect(h.dns.fallbackLabel, isNull);
-        expect(h.dns.filter, isNull);
+        expect(h.dns.filter, {'googlevideo.com', 'youtube.com'});
       },
     );
 

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:verroudns_core/verroudns_core.dart';
 
@@ -20,6 +21,7 @@ abstract interface class ClosableHttpTransport implements HttpTransport {
 final class IoHttpTransport implements ClosableHttpTransport {
   IoHttpTransport({
     this.timeout = const Duration(seconds: 15),
+    this.maxBodyBytes,
     Future<ConnectionTask<Socket>> Function(
       Uri url,
       String? proxyHost,
@@ -38,6 +40,9 @@ final class IoHttpTransport implements ClosableHttpTransport {
 
   final HttpClient _client;
   final Duration timeout;
+
+  /// Largest response body read (once decompressed), `null` for no limit.
+  final int? maxBodyBytes;
 
   /// A request that fails or times out is aborted: otherwise it keeps
   /// waiting for an answer that never comes, and its socket stays open for
@@ -63,7 +68,7 @@ final class IoHttpTransport implements ClosableHttpTransport {
           ..add(bytes);
       }
       final response = await opened.close().timeout(timeout);
-      final text = await utf8.decodeStream(response).timeout(timeout);
+      final text = await _read(response).timeout(timeout);
       final headers = <String, String>{};
       response.headers.forEach((name, values) {
         headers[name] = values.join(', ');
@@ -89,6 +94,19 @@ final class IoHttpTransport implements ClosableHttpTransport {
       }
       rethrow;
     }
+  }
+
+  Future<String> _read(HttpClientResponse response) async {
+    final limit = maxBodyBytes;
+    if (limit == null) return await utf8.decodeStream(response);
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in response) {
+      bytes.add(chunk);
+      if (bytes.length > limit) {
+        throw TransportException('response larger than $limit bytes');
+      }
+    }
+    return utf8.decode(bytes.takeBytes());
   }
 
   @override

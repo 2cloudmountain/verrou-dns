@@ -3,6 +3,9 @@ library;
 
 export 'src/api/api_server.dart';
 export 'src/assets/assets.dart';
+export 'src/bypass/bypass_list_manager.dart';
+export 'src/bypass/bypass_list_source.dart';
+export 'src/bypass/bypass_list_store.dart';
 export 'src/challenge/challenge_image.dart';
 export 'src/cli.dart';
 export 'src/cli/api_client.dart';

@@ -148,6 +148,7 @@ Future<void> main(List<String> args) async {
 String _outcome(DnsOutcome outcome) => switch (outcome) {
   DnsOutcome.blockedAntiBypass => 'NXDOMAIN (anti-contournement)',
   DnsOutcome.blockedLocally => 'NXDOMAIN (filtre local)',
+  DnsOutcome.blockedByBypassList => 'NXDOMAIN (liste téléchargée)',
   DnsOutcome.cached => 'cache',
   DnsOutcome.forwarded => 'transmis',
   DnsOutcome.upstreamFailed => 'SERVFAIL (amont en échec)',
