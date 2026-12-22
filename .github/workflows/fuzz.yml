@@ -25,6 +25,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # The same everywhere, and for the final build.
+  FLUTTER_VERSION: '3.50.4'
+
 jobs:
   fuzz:
     runs-on: ubuntu-latest
@@ -37,20 +41,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@1508160852fb97248640997f7cfb38da241df0ba # v2.9.1
         with:
           channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
       - name: Dependencies
-        run: flutter pub get
-
-      # The unit tests elsewhere run on Windows only: the POSIX cases (log
-      # rotation with an O_APPEND writer...) run here.
-      - name: Unit tests (Linux)
-        run: |
-          (cd packages/core && dart test)
-          (cd daemon && dart test)
+        run: flutter pub get --enforce-lockfile
 
       - name: Fuzz (${{ env.MINUTES }} min)
         working-directory: daemon

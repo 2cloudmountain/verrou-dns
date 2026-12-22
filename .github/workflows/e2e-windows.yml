@@ -11,8 +11,7 @@ on:
           all, or a comma-separated list of run, options, filtrage, bypass,
           update, update-from-main
         default: all
-  # About 8 min a run (16 min of the private repo's quota, Windows counts
-  # double): only when the engine, core or this workflow changes.
+  # About 8 min a job: only when the engine, core or this workflow changes.
   push:
     branches: ['claude/**', 'fix/**', 'spike/**', 'ci/**']
     paths:
@@ -25,6 +24,10 @@ on:
 
 permissions:
   contents: read
+
+env:
+  # The same everywhere, and for the final build.
+  FLUTTER_VERSION: '3.50.4'
 
 concurrency:
   group: e2e-windows-${{ github.ref }}-${{ inputs.scenario || 'all' }}
@@ -44,10 +47,10 @@ jobs:
       - uses: actions/checkout@v4
 
       # subosito/flutter-action needs `unzip`, missing from the Windows
-      # Server 2025 image: clone the stable channel instead.
-      - name: Flutter (stable)
+      # Server 2025 image: clone the version instead.
+      - name: Flutter
         run: |
-          git clone --quiet --depth 1 --branch stable https://github.com/flutter/flutter.git C:\flutter
+          git clone --quiet --depth 1 --branch $env:FLUTTER_VERSION https://github.com/flutter/flutter.git C:\flutter
           Add-Content $env:GITHUB_PATH 'C:\flutter\bin'
           Add-Content $env:GITHUB_PATH 'C:\flutter\bin\cache\dart-sdk\bin'
           C:\flutter\bin\flutter.bat --version
@@ -59,7 +62,7 @@ jobs:
             -OutFile third_party\winsw\WinSW-x64.exe
 
       - name: Dependencies
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Dev build
         run: dart run tool/build.dart dev
@@ -105,9 +108,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Flutter (stable)
+      - name: Flutter
         run: |
-          git clone --quiet --depth 1 --branch stable https://github.com/flutter/flutter.git C:\flutter
+          git clone --quiet --depth 1 --branch $env:FLUTTER_VERSION https://github.com/flutter/flutter.git C:\flutter
           Add-Content $env:GITHUB_PATH 'C:\flutter\bin'
           Add-Content $env:GITHUB_PATH 'C:\flutter\bin\cache\dart-sdk\bin'
           C:\flutter\bin\flutter.bat --version
@@ -119,7 +122,7 @@ jobs:
             -OutFile third_party\winsw\WinSW-x64.exe
 
       - name: Dependencies
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Dev build
         run: dart run tool/build.dart dev
@@ -155,9 +158,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Flutter (stable)
+      - name: Flutter
         run: |
-          git clone --quiet --depth 1 --branch stable https://github.com/flutter/flutter.git C:\flutter
+          git clone --quiet --depth 1 --branch $env:FLUTTER_VERSION https://github.com/flutter/flutter.git C:\flutter
           Add-Content $env:GITHUB_PATH 'C:\flutter\bin'
           Add-Content $env:GITHUB_PATH 'C:\flutter\bin\cache\dart-sdk\bin'
           C:\flutter\bin\flutter.bat --version
@@ -169,7 +172,7 @@ jobs:
             -OutFile third_party\winsw\WinSW-x64.exe
 
       - name: Dependencies
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Dev build
         run: dart run tool/build.dart dev
@@ -203,9 +206,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Flutter (stable)
+      - name: Flutter
         run: |
-          git clone --quiet --depth 1 --branch stable https://github.com/flutter/flutter.git C:\flutter
+          git clone --quiet --depth 1 --branch $env:FLUTTER_VERSION https://github.com/flutter/flutter.git C:\flutter
           Add-Content $env:GITHUB_PATH 'C:\flutter\bin'
           Add-Content $env:GITHUB_PATH 'C:\flutter\bin\cache\dart-sdk\bin'
           C:\flutter\bin\flutter.bat --version
@@ -217,7 +220,7 @@ jobs:
             -OutFile third_party\winsw\WinSW-x64.exe
 
       - name: Dependencies
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Dev build
         run: dart run tool/build.dart dev
@@ -264,9 +267,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Flutter (stable)
+      - name: Flutter
         run: |
-          git clone --quiet --depth 1 --branch stable https://github.com/flutter/flutter.git C:\flutter
+          git clone --quiet --depth 1 --branch $env:FLUTTER_VERSION https://github.com/flutter/flutter.git C:\flutter
           Add-Content $env:GITHUB_PATH 'C:\flutter\bin'
           Add-Content $env:GITHUB_PATH 'C:\flutter\bin\cache\dart-sdk\bin'
           C:\flutter\bin\flutter.bat --version
@@ -278,7 +281,7 @@ jobs:
             -OutFile third_party\winsw\WinSW-x64.exe
 
       - name: Dependencies
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Builds 1 to 3 and signed releases 2 to 4
         run: |
@@ -332,12 +335,14 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
-          ref: main
+          # The last version with NextDNS: `main` changes once this one is
+          # merged. Remove this job with the secret NEXTDNS_API_KEY.
+          ref: af41fdcc04f32df10baded93904d9ca4c579fe9f
           path: main-src
 
-      - name: Flutter (stable)
+      - name: Flutter
         run: |
-          git clone --quiet --depth 1 --branch stable https://github.com/flutter/flutter.git C:\flutter
+          git clone --quiet --depth 1 --branch $env:FLUTTER_VERSION https://github.com/flutter/flutter.git C:\flutter
           Add-Content $env:GITHUB_PATH 'C:\flutter\bin'
           Add-Content $env:GITHUB_PATH 'C:\flutter\bin\cache\dart-sdk\bin'
           C:\flutter\bin\flutter.bat --version
@@ -359,7 +364,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Pop-Location
           Copy-Item third_party\winsw\WinSW-x64.exe build\main\
-          flutter pub get
+          flutter pub get --enforce-lockfile
           if ($LASTEXITCODE -ne 0) { exit 1 }
           dart compile exe daemon/bin/verroudns.dart -DVERROU_DEV=true -DVERROU_BUILD=2 -o build\new\verroudns-dev.exe
           if ($LASTEXITCODE -ne 0) { exit 1 }
