@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:verroudns_daemon/src/e2e/e2e_host.dart';
 import 'package:verroudns_daemon/src/e2e/macos_bypass_scenario.dart';
 import 'package:verroudns_daemon/src/e2e/macos_e2e_host.dart';
+import 'package:verroudns_daemon/src/e2e/macos_outage_scenario.dart';
 import 'package:verroudns_daemon/src/e2e/macos_owner_scenario.dart';
 import 'package:verroudns_daemon/src/e2e/macos_scenario.dart';
 import 'package:verroudns_daemon/src/e2e/runner.dart';
@@ -39,6 +40,8 @@ Utilisation (Terminal, à la racine du dépôt) :
       Campagne de contournement macOS (docs/checklists/bypass.md, section 3).
   sudo --preserve-env=NEXTDNS_API_KEY ./build/verroudns-e2e options
       Options de verrou (décision 020) : créneaux, gel, démarrages programmés.
+  sudo --preserve-env=NEXTDNS_API_KEY ./build/verroudns-e2e coupure
+      NextDNS muet (panne du 2026-12-21, décision 023) : fuites, reprise.
   sudo --preserve-env=NEXTDNS_API_KEY ./build/verroudns-e2e proprio
       Essais guidés sur ton propre Mac : Surfshark, veille, Cold Turkey.
       Le script te dit quoi faire ; tout le reste est vérifié seul.
@@ -77,7 +80,12 @@ Future<int> runE2eCli(
   final options = args.skip(1).toSet();
   final allowed = switch (command) {
     'run' => {'--reboot'},
-    'bypass' || 'options' || 'proprio' || 'resume' || 'rescue' => <String>{},
+    'bypass' ||
+    'options' ||
+    'coupure' ||
+    'proprio' ||
+    'resume' ||
+    'rescue' => <String>{},
     final c? when internal.contains(c) => <String>{},
     _ => null,
   };
@@ -87,7 +95,7 @@ Future<int> runE2eCli(
 
 Future<int> _windows(List<String> args, StringSink out) async {
   final parsed = _parse(args, {'rescue-system'});
-  if (parsed == null || parsed.command == 'proprio') {
+  if (parsed == null || const {'proprio', 'coupure'}.contains(parsed.command)) {
     out.writeln(e2eUsageWindows);
     return E2eExit.refused;
   }
@@ -224,6 +232,7 @@ Future<int> _mac(List<String> args, StringSink out) async {
       host: host,
       phases: switch (parsed.command) {
         'bypass' => macosBypassPhases(MacosBypassOps(host), layout),
+        'coupure' => macosOutagePhases(MacosBypassOps(host), layout),
         'proprio' => macosOwnerPhases(MacosBypassOps(host), layout),
         'options' => macOptionsPhases(host, layout),
         _ => macPhases(host, layout),

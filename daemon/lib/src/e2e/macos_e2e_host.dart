@@ -861,6 +861,29 @@ final class MacosBypassOps implements MacosE2eOps {
     '${_host.layout.installedExecutable} run',
   ]);
 
+  @override
+  Future<({int pid, int count})?> engineOpenFiles() async {
+    final pgrep = await _host._run('/usr/bin/pgrep', [
+      '-f',
+      '${_host.layout.installedExecutable} run',
+    ]);
+    final pid = int.tryParse(pgrep.stdout.split('\n').first.trim());
+    if (pid == null) return null;
+    // One `f<number>` line per descriptor (`fcwd`, `ftxt` are not some).
+    final lsof = await _host._run('/usr/sbin/lsof', [
+      '-nP',
+      '-p',
+      '$pid',
+      '-F',
+      'f',
+    ]);
+    final count = RegExp(
+      r'^f\d+$',
+      multiLine: true,
+    ).allMatches(lsof.stdout).length;
+    return count == 0 ? null : (pid: pid, count: count);
+  }
+
   // --- Network probes (M-10, M-21)
 
   @override

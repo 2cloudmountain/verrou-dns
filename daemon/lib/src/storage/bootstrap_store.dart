@@ -16,7 +16,16 @@ final class BootstrapStore {
   Map<String, List<String>> load() {
     if (!file.existsSync()) return {};
     try {
-      final json = asJsonMap(jsonDecode(file.readAsStringSync()), 'bootstrap');
+      return parse(file.readAsStringSync());
+    } on Object {
+      return {};
+    }
+  }
+
+  /// The addresses in [text], the content of the file (empty: unreadable).
+  static Map<String, List<String>> parse(String text) {
+    try {
+      final json = asJsonMap(jsonDecode(text), 'bootstrap');
       if (json['schemaVersion'] != schemaVersion) return {};
       final hosts = asJsonMap(json['hosts'], 'hosts');
       return {
