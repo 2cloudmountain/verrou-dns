@@ -167,9 +167,16 @@ Future<int> runCli(
       err.writeln('« update » : un seul dossier.');
       return exitUsage;
     }
+    final int port;
+    try {
+      port = _port(results.option('port'));
+    } on FormatException catch (e) {
+      err.writeln(e.message);
+      return exitUsage;
+    }
     return await updateCommand(
       paths: paths,
-      port: _port(results.option('port')),
+      port: port,
       source: rest.isEmpty ? null : rest.single,
       cancel: command.flag('cancel'),
       out: out,

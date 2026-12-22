@@ -29,6 +29,20 @@ void main() {
       expect(err.toString(), isEmpty);
     });
 
+    test('a bad port is an error message, not a crash', () async {
+      for (final command in ['status', 'update']) {
+        out.clear();
+        err.clear();
+        final code = await runCli(
+          ['--port', 'abc', command],
+          out: out,
+          err: err,
+        );
+        expect(code, 64, reason: command);
+        expect(err.toString(), contains('port invalide'), reason: command);
+      }
+    }, skip: Platform.isLinux ? '« update » is not available' : null);
+
     test('no argument prints the usage and succeeds', () async {
       final code = await runCli([], out: out, err: err);
 
