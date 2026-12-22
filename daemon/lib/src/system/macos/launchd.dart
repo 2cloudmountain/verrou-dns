@@ -226,6 +226,12 @@ final class LaunchdGuard {
       _log('Gardien : binaire remis en place : ${exe.path}');
       repaired = true;
     }
+    final logs = layout.dataPaths.logs;
+    if (!logs.existsSync()) {
+      // launchd opens the log of a job before it starts it.
+      await logs.create(recursive: true);
+      await _chmod('755', logs.path);
+    }
     final plist = File(layout.plistPath(target));
     final expected = launchdPlist(target, layout);
     if (!fileMatchesUtf8(plist, expected)) {

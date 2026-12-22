@@ -20,13 +20,25 @@ Future<void> replaceBinary(
   await target.parent.create(recursive: true);
   final fresh = File('${target.path}.new');
   if (fresh.existsSync()) await fresh.delete();
-  await source.copy(fresh.path);
+  await copyToDisk(source, fresh);
   await finish?.call(fresh);
   if (keepAside && target.existsSync()) {
     final stamp = DateTime.now().toUtc().millisecondsSinceEpoch;
     await target.rename('${target.path}.replaced-$stamp');
   }
   await fresh.rename(target.path);
+}
+
+/// Copies [source] to [target] and waits until it is on the disk: a rename
+/// may otherwise survive a power loss that the content does not.
+Future<void> copyToDisk(File source, File target) async {
+  await source.copy(target.path);
+  final file = await target.open(mode: FileMode.append);
+  try {
+    await file.flush();
+  } finally {
+    await file.close();
+  }
 }
 
 /// Deletes the binaries put aside next to [binary] by earlier repairs and

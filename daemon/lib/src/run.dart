@@ -38,6 +38,7 @@ import 'package:verroudns_daemon/src/system/command_runner.dart';
 import 'package:verroudns_daemon/src/system/descriptor_watch.dart';
 import 'package:verroudns_daemon/src/system/macos/launchd.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_cli.dart';
+import 'package:verroudns_daemon/src/system/macos/macos_files.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_host.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_layout.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_state_copy.dart';
@@ -138,7 +139,7 @@ final class _Host {
 
   /// Gives a token the rights `install` gives it, when the engine had to
   /// create it again: `client.token` is for every user, `admin.token` for
-  /// the administrators.
+  /// the administrators. macOS: see [repairMacFiles].
   final Future<void> Function(
     File token,
     void Function(String) log, {
@@ -508,15 +509,6 @@ _Host _dryRunHost(RunOptions options) {
   );
 }
 
-void _logTokenCreated(
-  File token,
-  CommandResult rights,
-  void Function(String) log,
-) {
-  final name = token.uri.pathSegments.last;
-  log('$name recréé${rights.ok ? '' : ', droits en échec : $rights'}.');
-}
-
 _Host _windowsHost(SystemClock systemClock) {
   final layout = WindowsLayout.fromEnvironment();
   final paths = layout.dataPaths;
@@ -539,7 +531,8 @@ _Host _windowsHost(SystemClock systemClock) {
         '${admin ? kAdministratorsSid : kUsersSid}:R',
         '/Q',
       ]);
-      _logTokenCreated(token, result, log);
+      final name = token.uri.pathSegments.last;
+      log('$name recréé${result.ok ? '' : ', droits en échec : $result'}.');
     },
     releaseInstaller: WindowsReleaseInstaller(
       layout: layout,
@@ -597,16 +590,10 @@ _Host _macHost(SystemClock systemClock) {
     retryBind: true,
     description: 'service launchd ${layout.label(LaunchdJob.engine)}.',
     stateCopy: macStateCopy(layout, commands),
-    onTokenCreated: (token, log, {required admin}) async {
-      final result = await commands.run('/bin/chmod', [
-        if (admin) '600' else '644',
-        token.path,
-      ]);
-      _logTokenCreated(token, result, log);
-    },
     uninstaller: realMacUninstaller(layout, adapter, systemClock.now).call,
     releaseInstaller: MacReleaseInstaller(layout: layout, commands: commands),
     onStarted: (engine, log) {
+      unawaited(repairMacFiles(layout, commands, log));
       for (final path in [layout.installedExecutable, layout.spareExecutable]) {
         deleteAsideBinaries(File(path));
       }
