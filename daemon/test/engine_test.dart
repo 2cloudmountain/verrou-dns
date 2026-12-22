@@ -778,7 +778,13 @@ void main() {
       h = await EngineHarness.create(apiKey: 'good-key');
 
       await h.engine.start();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      // The reconciliation runs in the background and writes the state: wait
+      // for its result, a fixed delay is too short on a busy machine.
+      final watch = Stopwatch()..start();
+      while (h.engine.state.nextDnsProfileId == null &&
+          watch.elapsed < const Duration(seconds: 5)) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
 
       expect(h.system.actions, isNotEmpty);
       expect(h.gateway.syncs, isNotEmpty);

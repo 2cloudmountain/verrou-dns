@@ -1,16 +1,20 @@
-/// Model-based tests of the engine and the lock rules: random sequences of
-/// block operations, locks, extensions, early exits, clock jumps and
-/// restarts, on the real `Engine` with fakes (no system change, no network).
+/// Model-based tests of the engine, lock rules and « Mon VPN »: random
+/// sequences of block operations, locks (mode B and mode A), extensions,
+/// early exits, VPN changes, clock jumps and restarts, on the real `Engine`
+/// with fakes (no system change, no network).
 ///
-/// After every step the engine is compared with a small model of what the
-/// locks promise (PLAN §3.3, §3.4, §3.5):
+/// After every step the engine is compared with an independent model of what
+/// the locks and « Mon VPN » promise (PLAN §3.3–§3.5, proposal §4.5):
 /// - a locked block never loses a domain, its schedule never shrinks, it is
-///   never disabled nor deleted;
+///   never disabled nor deleted while its lock is in force;
 /// - a lock never ends before its `until` on the trusted clock, and never
 ///   without trusted time;
 /// - an exit never succeeds without the steps of its policy, run for this
 ///   very lock;
 /// - without trusted time, a locked block is enforced (fail-closed);
+/// - one VPN is allowed at a time; while a lock stays in force, the allowed
+///   VPN never becomes another VPN (other than `none`) before the full
+///   trusted delay `kLockedVpnChangeDelay`;
 /// - the saved state matches the engine's state.
 library;
 
@@ -29,8 +33,8 @@ const _debugLog = bool.fromEnvironment('FUZZ_LOG');
 final engineModelTargets = <FuzzTarget>[
   const FuzzTarget(
     'engine-model',
-    'random block, lock, exit, clock and restart sequences keep the lock '
-        'promises',
+    'random block, lock, exit, VPN, clock and restart sequences keep the lock '
+        'and VPN promises',
     _engineModel,
     testIterations: 60,
   ),
@@ -125,6 +129,274 @@ Schedule _widen(Random r, Schedule s) {
 
 // --- Engine model ------------------------------------------------------------
 
+/// Limits allowing locks longer than `kLockedVpnChangeDelay` while keeping
+/// short countdowns and freezes so exit-policy and mode A paths stay dense.
+const _longLockLimits = LockLimits(
+  maxLockDuration: null,
+  minCountdown: Duration(seconds: 30),
+  freezeChoices: [
+    Duration.zero,
+    Duration(minutes: 2),
+    Duration(minutes: 30),
+    Duration(hours: 1),
+    Duration(hours: 24),
+  ],
+  minPasswordLength: 4,
+);
+
+/// Independent oracle of whether [block]'s lock is in force at [trustedNow]
+/// (in UTC, the time zone used by [EngineHarness]).
+bool _modelLockInForce(Block block, DateTime? trustedNow) {
+  final lock = block.lock;
+  if (lock == null) return false;
+  if (!lock.isDuringSlots) return true;
+  if (trustedNow == null) return true;
+  final utc = trustedNow.toUtc();
+  final minute =
+      (utc.weekday - 1) * TimeRange.minutesPerDay + utc.hour * 60 + utc.minute;
+  final freeze = lock.freezeBefore.inMinutes;
+  const week = 7 * TimeRange.minutesPerDay;
+  for (var d = 0; d <= freeze; d++) {
+    if (coversMinute(block.schedule, (minute + d) % week)) return true;
+  }
+  return false;
+}
+
+/// Independent model of « Mon VPN » (proposal §4.5): never calls any
+/// function from `vpn_rules.dart`.
+final class _VpnModel {
+  static final Set<String> validIds = {
+    kNoVpnId,
+    for (final v in kKnownVpns) v.id,
+  };
+
+  static final List<String> allValidList = [
+    kNoVpnId,
+    for (final v in kKnownVpns) v.id,
+  ];
+
+  static String expectedName(String id) {
+    if (id == kNoVpnId) return 'Aucun';
+    for (final v in kKnownVpns) {
+      if (v.id == id) return v.name;
+    }
+    return id;
+  }
+
+  /// Allowed VPN right now.
+  String currentId = kDefaultVpnId;
+
+  /// Waiting VPN id, or `null` when no change is pending.
+  String? pendingId;
+
+  /// Trusted time when the waiting delay began, `null` when no change waits
+  /// or no trusted time has been seen since the request.
+  DateTime? pendingStartedAt;
+
+  // Separate audit state for the central temporal safety invariant:
+  // while a lock stays in force, the allowed VPN never switches to another
+  // non-`none` VPN before the full trusted delay has elapsed.
+  String _auditPrevVpn = kDefaultVpnId;
+  bool _auditPrevLocked = false;
+  String? _auditTargetVpn;
+  DateTime? _auditDelayStartedAt;
+
+  /// Advances the independent VPN state for the current lock/time state.
+  void settle({required bool anyLockInForce, required DateTime? trustedNow}) {
+    if (pendingId == null) return;
+    if (!anyLockInForce) {
+      currentId = pendingId!;
+      pendingId = null;
+      pendingStartedAt = null;
+      return;
+    }
+    if (trustedNow == null) return;
+    final started = pendingStartedAt;
+    if (started == null) {
+      pendingStartedAt = trustedNow;
+      _auditDelayStartedAt ??= trustedNow;
+      return;
+    }
+    if (!trustedNow.isBefore(started.add(kLockedVpnChangeDelay))) {
+      currentId = pendingId!;
+      pendingId = null;
+      pendingStartedAt = null;
+    }
+  }
+
+  /// Models an accepted `Engine.setVpn(SetVpnRequest(targetId))`.
+  void applyRequest(
+    String targetId, {
+    required bool anyLockInForce,
+    required DateTime? trustedNow,
+  }) {
+    settle(anyLockInForce: anyLockInForce, trustedNow: trustedNow);
+    if (!anyLockInForce || targetId == kNoVpnId || targetId == currentId) {
+      currentId = targetId;
+      pendingId = null;
+      pendingStartedAt = null;
+      _auditTargetVpn = null;
+      _auditDelayStartedAt = null;
+      return;
+    }
+    pendingId = targetId;
+    pendingStartedAt = trustedNow;
+    _auditTargetVpn = targetId;
+    _auditDelayStartedAt = trustedNow;
+  }
+
+  /// Models an accepted `Engine.cancelVpnChange()`.
+  void applyCancel({
+    required bool anyLockInForce,
+    required DateTime? trustedNow,
+  }) {
+    settle(anyLockInForce: anyLockInForce, trustedNow: trustedNow);
+    pendingId = null;
+    pendingStartedAt = null;
+    _auditTargetVpn = null;
+    _auditDelayStartedAt = null;
+  }
+
+  /// Adopts a stricter state after a restart without trusted time, when a
+  /// settlement happened in memory after a non-refreshing advance and had
+  /// not been persisted yet.
+  void adoptAfterRestart(
+    EngineState loaded, {
+    required bool keepTrustedTime,
+    required bool hadUnsavedAdvance,
+    required bool anyLockInForce,
+    required DateTime? trustedNow,
+  }) {
+    if (!keepTrustedTime && hadUnsavedAdvance) {
+      // Only a stricter revert (keeping the previous VPN with the pending
+      // change still waiting) is acceptable; an early switch is never.
+      final loadedPending = loaded.vpnChange;
+      if (loadedPending != null && loadedPending.vpnId == currentId) {
+        currentId = loaded.vpnId;
+        pendingId = loadedPending.vpnId;
+        pendingStartedAt = loadedPending.requestedAt;
+        _auditPrevVpn = currentId;
+        _auditPrevLocked = anyLockInForce;
+        _auditTargetVpn = pendingId;
+        _auditDelayStartedAt = pendingStartedAt;
+        return;
+      }
+    }
+    settle(anyLockInForce: anyLockInForce, trustedNow: trustedNow);
+  }
+
+  /// Checks [view] against both the central safety invariant and the full
+  /// independent model.
+  void checkView(
+    VpnView view, {
+    required bool anyLockInForce,
+    required DateTime? trustedNow,
+  }) {
+    // 1. Central invariant: while a lock stays in force, the allowed VPN
+    // never becomes another VPN (other than `none`) before the full trusted
+    // delay.
+    if (_auditPrevLocked &&
+        anyLockInForce &&
+        view.current.id != _auditPrevVpn &&
+        view.current.id != kNoVpnId) {
+      final started = _auditDelayStartedAt;
+      if (_auditTargetVpn != view.current.id ||
+          trustedNow == null ||
+          started == null ||
+          trustedNow.difference(started) < kLockedVpnChangeDelay) {
+        fuzzFail(
+          'VPN CHANGED EARLY UNDER LOCK: $_auditPrevVpn -> '
+          '${view.current.id} at $trustedNow '
+          '(requested target $_auditTargetVpn, delay started $started, '
+          'delay $kLockedVpnChangeDelay)',
+        );
+      }
+      _auditTargetVpn = null;
+      _auditDelayStartedAt = null;
+    }
+    // If trusted time just arrived for an unstarted audit delay while locked.
+    if (anyLockInForce &&
+        _auditTargetVpn != null &&
+        _auditDelayStartedAt == null &&
+        trustedNow != null) {
+      _auditDelayStartedAt = trustedNow;
+    }
+    if (!anyLockInForce) {
+      _auditTargetVpn = null;
+      _auditDelayStartedAt = null;
+    }
+
+    // 2. Full independent state comparison.
+    settle(anyLockInForce: anyLockInForce, trustedNow: trustedNow);
+
+    if (view.current.id != currentId) {
+      fuzzFail(
+        'VPN current id is "${view.current.id}", model expects "$currentId" '
+        '(anyLockInForce=$anyLockInForce, trusted=$trustedNow, '
+        'pending=$pendingId@$pendingStartedAt)',
+      );
+    }
+    if (view.current.name != expectedName(currentId)) {
+      fuzzFail(
+        'VPN current name is "${view.current.name}", expected '
+        '"${expectedName(currentId)}"',
+      );
+    }
+    final choiceIds = [for (final c in view.choices) c.id];
+    if (choiceIds.length != allValidList.length ||
+        [
+          for (var i = 0; i < choiceIds.length; i++)
+            if (choiceIds[i] != allValidList[i]) i,
+        ].isNotEmpty) {
+      fuzzFail('VPN choices $choiceIds differ from $allValidList');
+    }
+
+    final pending = view.pending;
+    if (pendingId == null) {
+      if (pending != null) {
+        fuzzFail(
+          'unexpected pending VPN ${pending.vpn.id} '
+          '(requestedAt=${pending.requestedAt}, readyAt=${pending.readyAt})',
+        );
+      }
+    } else {
+      if (pending == null) {
+        fuzzFail(
+          'missing pending VPN "$pendingId" (started $pendingStartedAt, '
+          'anyLockInForce=$anyLockInForce, trusted=$trustedNow)',
+        );
+      }
+      if (pending.vpn.id != pendingId) {
+        fuzzFail(
+          'pending VPN is "${pending.vpn.id}", model expects "$pendingId"',
+        );
+      }
+      if (pending.vpn.name != expectedName(pendingId!)) {
+        fuzzFail(
+          'pending VPN name is "${pending.vpn.name}", expected '
+          '"${expectedName(pendingId!)}"',
+        );
+      }
+      if (pending.requestedAt != pendingStartedAt) {
+        fuzzFail(
+          'pending requestedAt is ${pending.requestedAt}, model expects '
+          '$pendingStartedAt (trusted=$trustedNow)',
+        );
+      }
+      final expectedReadyAt = pendingStartedAt?.add(kLockedVpnChangeDelay);
+      if (pending.readyAt != expectedReadyAt) {
+        fuzzFail(
+          'pending readyAt is ${pending.readyAt}, model expects '
+          '$expectedReadyAt',
+        );
+      }
+    }
+
+    _auditPrevVpn = view.current.id;
+    _auditPrevLocked = anyLockInForce;
+  }
+}
+
 /// What the model knows about one lock.
 final class _LockModel {
   _LockModel(this.generation, this.block, this.lock);
@@ -133,7 +405,7 @@ final class _LockModel {
   final int generation;
 
   /// Last observed state of the locked block: later states must be at least
-  /// as strict.
+  /// as strict while its lock is in force.
   Block block;
   Lock lock;
 
@@ -158,7 +430,12 @@ final class _Model {
   final List<String> log;
   final locks = <String, _LockModel>{};
   final pending = <_Pending>[];
+  final vpn = _VpnModel();
   int generation = 0;
+
+  /// Set when time advanced without `engine.refresh()` (so a settlement may
+  /// live in memory only and revert on a restart without trusted time).
+  bool hadUnsavedAdvance = false;
 
   /// The real time. The engine's trusted time follows it while trusted
   /// time is available.
@@ -171,6 +448,38 @@ final class _Model {
   void advance(Duration d) {
     trueNow = trueNow.add(d);
     h.advance(d);
+  }
+
+  /// Lets `engine.refresh()` finish its background `_save` before the fake
+  /// clock jumps again, so synchronous microtask steps cannot outrun disk I/O
+  /// (e.g. stamping `vpnChange.requestedAt` on the first trusted time or
+  /// applying a change during a mode A suspension).
+  Future<void> _flushRefreshSave() async {
+    final expected = engine.state.encode();
+    if (StateStore(h.paths).load().encode() == expected) return;
+    for (var i = 0; i < 200; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+      if (StateStore(h.paths).load().encode() == expected) break;
+    }
+    await Future<void>.delayed(Duration.zero);
+  }
+
+  /// Whether any lock known to the model is in force right now, after
+  /// dropping locks whose end or exit countdown has elapsed on trusted time.
+  bool _anyLockInForceNow() {
+    final trusted = h.clock.trustedNow;
+    for (final model in locks.values) {
+      if (model.lifted) continue;
+      final lock = model.lock;
+      final expired = lock.until != null && !trueNow.isBefore(lock.until!);
+      final countdownOver = switch (lock.exitState) {
+        CountdownRunning(:final endsAt) => !trueNow.isBefore(endsAt),
+        ExitIdle() => false,
+      };
+      if (trusted != null && (expired || countdownOver)) continue;
+      if (_modelLockInForce(model.block, trusted)) return true;
+    }
+    return false;
   }
 
   /// Runs [action]; a refusal (RuleViolationException) must leave the state
@@ -207,7 +516,7 @@ final class _Model {
   }
 
   Future<void> step() async {
-    final op = r.nextInt(25);
+    final op = r.nextInt(32);
     final id = op <= 1 ? r.pick(ids) : _pickId(locked: op >= 10 && op <= 17);
     switch (op) {
       case 0 || 1:
@@ -226,26 +535,43 @@ final class _Model {
             ),
           ),
         );
+        hadUnsavedAdvance = false;
       case 2 || 3 || 4:
         await _update(id);
       case 5:
-        await attempt('delete $id', () => engine.deleteBlock(id));
+        final before = engine.state.blockById(id);
+        final wasInForce =
+            before != null && _modelLockInForce(before, h.clock.trustedNow);
+        final deleted = await attempt('delete $id', () async {
+          await engine.deleteBlock(id);
+          return true;
+        });
+        if (deleted ?? false) {
+          hadUnsavedAdvance = false;
+          if (!wasInForce) locks.remove(id);
+        }
       case 6 || 7 || 8 || 9:
         await _lock(id);
       case 10:
-        final seconds = r.pick([-60, 0, 1, 60, 300, 600, 3600]);
+        final before = engine.state.blockById(id);
+        final wasInForce =
+            before != null && _modelLockInForce(before, h.clock.trustedNow);
+        final isModeA = before?.lock?.isDuringSlots ?? false;
+        final delay = kLockedVpnChangeDelay.inSeconds;
+        final seconds = r.pick([-60, 0, 1, 60, 300, 600, 3600, delay]);
+        final request = isModeA && r.chance(0.6)
+            ? ExtendLockRequest(freezeBefore: r.pick(h.limits.freezeChoices))
+            : r.chance(0.8)
+            ? ExtendLockRequest(extendBy: Duration(seconds: seconds))
+            : ExtendLockRequest(until: trueNow.add(Duration(seconds: seconds)));
         final view = await attempt(
-          'extend $id by $seconds s',
-          () => engine.extendLock(
-            id,
-            r.chance(0.8)
-                ? ExtendLockRequest(extendBy: Duration(seconds: seconds))
-                : ExtendLockRequest(
-                    until: trueNow.add(Duration(seconds: seconds)),
-                  ),
-          ),
+          'extend $id ${request.toJson()}',
+          () => engine.extendLock(id, request),
         );
-        if (view != null) _observeLockChange(id, view.block, 'extend');
+        if (view != null) {
+          hadUnsavedAdvance = false;
+          _observeLockChange(id, view.block, 'extend', wasInForce: wasInForce);
+        }
       case 11 || 12 || 13:
         await _startExit(id);
       case 14 || 15 || 16:
@@ -255,18 +581,25 @@ final class _Model {
           await engine.cancelExit(id);
           return true;
         });
-        if (cancelled ?? false) locks[id]?.countdownEndsAt = null;
-      case 18 || 19:
-        final seconds = r.pick([1, 10, 29, 30, 31, 59, 60, 61, 300, 599, 600]);
-        advance(Duration(seconds: seconds));
+        if (cancelled ?? false) {
+          hadUnsavedAdvance = false;
+          locks[id]?.countdownEndsAt = null;
+        }
+      case 18 || 19 || 28:
+        final d = _pickAdvanceDuration();
+        advance(d);
         engine.refresh();
-        log.add('advance $seconds s -> $trueNow');
+        await _flushRefreshSave();
+        hadUnsavedAdvance = false;
+        log.add('advance ${d.inSeconds} s -> $trueNow');
       case 20:
-        // The system clock jumps (ignored for locks).
+        // The system clock jumps (ignored for locks and VPN delay).
         h.systemClock.current = h.systemClock.current.add(
           Duration(hours: r.range(-24 * 400, 24 * 400)),
         );
         engine.refresh();
+        await _flushRefreshSave();
+        hadUnsavedAdvance = false;
         log.add('system clock -> ${h.systemClock.current}');
       case 21:
         await _restart(keepTrustedTime: r.chance(0.6));
@@ -274,22 +607,160 @@ final class _Model {
         if (!h.clock.hasTrustedTime) {
           h.clock.recordServerTime(trueNow);
           engine.refresh();
+          await _flushRefreshSave();
+          hadUnsavedAdvance = false;
           log.add('trusted time back');
         } else {
           await engine.healthTick();
+          await _flushRefreshSave();
+          hadUnsavedAdvance = false;
           log.add('health tick');
         }
       case 24:
         await _uninstall();
+      case 25 || 26 || 27:
+        await _setVpn();
+      case 29 || 30:
+        await _cancelVpn();
+      case 31:
+        await _removeLock(id);
       default:
         final ms = r.range(0, 2000);
         advance(Duration(milliseconds: ms));
+        hadUnsavedAdvance = true;
         log.add('advance $ms ms');
+    }
+  }
+
+  /// Picks a forward step of time: mixes small lock steps, VPN delay
+  /// boundaries (`delay - 1s`, `delay`, `delay + 1s`), and exact hits on a
+  /// waiting VPN change's `readyAt` (and 1 s / 1 ms before it) when known.
+  Duration _pickAdvanceDuration() {
+    final started = vpn.pendingStartedAt;
+    if (vpn.pendingId != null && started != null && r.chance(0.65)) {
+      final readyAt = started.add(kLockedVpnChangeDelay);
+      final remaining = readyAt.difference(trueNow);
+      final candidates = [
+        if (remaining > const Duration(seconds: 1))
+          remaining - const Duration(seconds: 1),
+        if (remaining > const Duration(milliseconds: 1))
+          remaining - const Duration(milliseconds: 1),
+        if (remaining > Duration.zero) remaining,
+        if (remaining >= Duration.zero) remaining + const Duration(seconds: 1),
+        if (remaining > const Duration(seconds: 2))
+          Duration(seconds: remaining.inSeconds ~/ 2),
+      ];
+      if (candidates.isNotEmpty) return r.pick(candidates);
+    }
+    final delay = kLockedVpnChangeDelay.inSeconds;
+    final seconds = r.pick([
+      1,
+      10,
+      29,
+      30,
+      31,
+      59,
+      60,
+      61,
+      300,
+      599,
+      600,
+      delay ~/ 2,
+      delay - 1,
+      delay,
+      delay + 1,
+    ]);
+    return Duration(seconds: seconds);
+  }
+
+  Future<void> _setVpn() async {
+    final target = switch (r.nextInt(10)) {
+      0 => r.pick(const [
+        '',
+        'unknown',
+        'proxy.example.com',
+        'SURFSHARK',
+        'tailscale',
+        'none ',
+      ]),
+      1 => kNoVpnId,
+      2 => vpn.currentId,
+      3 when vpn.pendingId != null => vpn.pendingId!,
+      _ => r.pick(_VpnModel.allValidList),
+    };
+    final valid = _VpnModel.validIds.contains(target);
+    final trusted = h.clock.trustedNow;
+    final anyLocked = _anyLockInForceNow();
+    final before = engine.state.encode();
+    try {
+      final view = await engine.setVpn(SetVpnRequest(target));
+      log.add('setVpn $target -> ok (${view.current.id}, ${view.pending})');
+      if (!valid) fuzzFail('unknown VPN "$target" accepted');
+      hadUnsavedAdvance = false;
+      vpn
+        ..applyRequest(target, anyLockInForce: anyLocked, trustedNow: trusted)
+        ..checkView(view, anyLockInForce: anyLocked, trustedNow: trusted);
+    } on RuleViolationException catch (e) {
+      log.add('setVpn $target -> ${e.codes}');
+      if (engine.state.encode() != before) {
+        fuzzFail('state changed by refused setVpn("$target") (${e.codes})');
+      }
+      if (valid) fuzzFail('valid VPN "$target" refused: ${e.codes}');
+      if (!e.codes.contains(ErrorCodes.invalidVpn)) {
+        fuzzFail('unknown VPN "$target" gave ${e.codes}, expected INVALID_VPN');
+      }
+    }
+  }
+
+  Future<void> _cancelVpn() async {
+    final trusted = h.clock.trustedNow;
+    final anyLocked = _anyLockInForceNow();
+    // Settle the model first so we know whether a change is still pending.
+    vpn.settle(anyLockInForce: anyLocked, trustedNow: trusted);
+    final expectingPending = vpn.pendingId != null;
+    final before = engine.state.encode();
+    try {
+      final view = await engine.cancelVpnChange();
+      log.add('cancelVpn -> ok (${view.current.id})');
+      if (!expectingPending) {
+        fuzzFail('cancelVpnChange accepted when nothing was pending');
+      }
+      hadUnsavedAdvance = false;
+      vpn
+        ..applyCancel(anyLockInForce: anyLocked, trustedNow: trusted)
+        ..checkView(view, anyLockInForce: anyLocked, trustedNow: trusted);
+    } on RuleViolationException catch (e) {
+      log.add('cancelVpn -> ${e.codes}');
+      if (engine.state.encode() != before) {
+        fuzzFail('state changed by refused cancelVpnChange (${e.codes})');
+      }
+      if (expectingPending) {
+        fuzzFail('cancelVpnChange refused while pending: ${e.codes}');
+      }
+      if (!e.codes.contains(ErrorCodes.vpnNothingPending)) {
+        fuzzFail(
+          'cancelVpnChange gave ${e.codes}, expected VPN_NOTHING_PENDING',
+        );
+      }
+    }
+  }
+
+  Future<void> _removeLock(String id) async {
+    final before = engine.state.blockById(id);
+    final wasInForce =
+        before != null && _modelLockInForce(before, h.clock.trustedNow);
+    final view = await attempt('removeLock $id', () => engine.removeLock(id));
+    if (view != null) {
+      hadUnsavedAdvance = false;
+      if (wasInForce) fuzzFail('removeLock accepted while lock in force');
+      locks.remove(id);
     }
   }
 
   Future<void> _update(String id) async {
     final current = engine.state.blockById(id);
+    final wasInForce =
+        current != null && _modelLockInForce(current, h.clock.trustedNow);
     final domains = current?.domains.toList() ?? const <String>[];
     final request = switch (r.nextInt(6)) {
       0 => UpdateBlockRequest(addDomains: [r.domain()].where(_isValidDomain)),
@@ -314,13 +785,13 @@ final class _Model {
       'update $id ${request.toJson()}',
       () => engine.updateBlock(id, request),
     );
-    if (view != null) _observeLockChange(id, view.block, 'update');
+    if (view != null) {
+      hadUnsavedAdvance = false;
+      _observeLockChange(id, view.block, 'update', wasInForce: wasInForce);
+    }
   }
 
   Future<void> _lock(String id) async {
-    final seconds = r.chance(0.8)
-        ? r.pick([60, 120, 300, 599, 600])
-        : r.pick([-1, 0, 30, 601]);
     final policy = r.pick([
       ExitPolicy.none(),
       ExitPolicy(randomTextLength: 20),
@@ -334,25 +805,51 @@ final class _Model {
       ExitPolicy(randomTextLength: 20, countdown: const Duration(minutes: 1)),
       ExitPolicy(randomTextLength: 40, countdown: const Duration(seconds: 30)),
     ]);
+    final duringSlots = r.chance(0.3);
+    final delay = kLockedVpnChangeDelay.inSeconds;
+    final seconds = h.limits.maxLockDuration == null
+        ? (r.chance(0.85)
+              ? r.pick([
+                  60,
+                  120,
+                  300,
+                  600,
+                  delay - 1,
+                  delay,
+                  delay + 60,
+                  delay * 2,
+                  delay * 3,
+                ])
+              : r.pick([-1, 0, 30]))
+        : (r.chance(0.8)
+              ? r.pick([60, 120, 300, 599, 600])
+              : r.pick([-1, 0, 30, 601]));
+    final request = duringSlots
+        ? LockRequest(
+            mode: LockMode.duringSlots,
+            freezeBefore: r.pick(h.limits.freezeChoices),
+            exitPolicy: policy,
+          )
+        : LockRequest(
+            duration: Duration(seconds: seconds),
+            exitPolicy: policy,
+          );
     final view = await attempt(
-      'lock $id ${seconds}s $policy',
-      () => engine.lockBlock(
-        id,
-        LockRequest(
-          duration: Duration(seconds: seconds),
-          exitPolicy: policy,
-        ),
-      ),
+      'lock $id $request',
+      () => engine.lockBlock(id, request),
     );
     if (view == null) return;
+    hadUnsavedAdvance = false;
     final lock = view.block.lock;
     if (lock == null) fuzzFail('lockBlock returned an unlocked block');
-    if (!h.clock.hasTrustedTime) {
-      // Counted from the best-effort time: the model only checks that it
-      // is kept until then.
-      log.add('locked without trusted time until ${lock.until}');
-    } else if (lock.until != trueNow.add(Duration(seconds: seconds))) {
-      fuzzFail('lock until ${lock.until}, expected now + $seconds s');
+    if (!duringSlots) {
+      if (!h.clock.hasTrustedTime) {
+        // Counted from the best-effort time: the model only checks that it
+        // is kept until then.
+        log.add('locked without trusted time until ${lock.until}');
+      } else if (lock.until != trueNow.add(Duration(seconds: seconds))) {
+        fuzzFail('lock until ${lock.until}, expected now + $seconds s');
+      }
     }
     if (lock.exitPolicy != policy) fuzzFail('exit policy not kept');
     locks[id] = _LockModel(++generation, view.block, lock);
@@ -376,6 +873,7 @@ final class _Model {
           generation: model.generation,
         ));
       case ExitCountdownStarted(:final endsAt):
+        hadUnsavedAdvance = false;
         if (model == null) fuzzFail('exit countdown without a lock');
         final policy = model.lock.exitPolicy;
         if (policy.randomTextLength != null || policy.countdown == null) {
@@ -421,6 +919,7 @@ final class _Model {
     log.add('submit ${p.sessionId} (${right ? 'right' : 'wrong'}): $events');
     final event = events.single;
     if (event is ChallengePassedEvent) {
+      hadUnsavedAdvance = false;
       if (!right) fuzzFail('wrong text passed');
       final model = locks[p.blockId];
       if (model == null || model.generation != p.generation) {
@@ -451,11 +950,20 @@ final class _Model {
   }
 
   /// A successful update or extension of a locked block: it must not be
-  /// weaker than before.
-  void _observeLockChange(String id, Block block, String what) {
+  /// weaker than before while its lock was in force.
+  void _observeLockChange(
+    String id,
+    Block block,
+    String what, {
+    required bool wasInForce,
+  }) {
     final model = locks[id];
-    if (model == null || block.lock == null) return;
-    _checkNotWeaker(model, block, what);
+    if (model == null) return;
+    if (block.lock == null) {
+      if (!wasInForce) locks.remove(id);
+      return;
+    }
+    if (wasInForce) _checkNotWeaker(model, block, what);
     model
       ..block = block
       ..lock = block.lock!;
@@ -466,9 +974,10 @@ final class _Model {
 
   Future<void> _uninstall() async {
     final force = r.chance(0.3);
-    final locked = [
+    final trusted = h.clock.trustedNow;
+    final lockedInForce = [
       for (final b in engine.state.blocks)
-        if (b.isLocked) b.id,
+        if (_modelLockInForce(b, trusted)) b.id,
     ];
     final accepted = await attempt('uninstall (force: $force)', () async {
       await engine.uninstall(UninstallRequest(force: force));
@@ -477,8 +986,8 @@ final class _Model {
     if (accepted ?? false) {
       // `dart test` is not a dev build: --force must be refused there.
       if (force && !kVerrouDev) fuzzFail('--force accepted in a final build');
-      if (!force && locked.isNotEmpty) {
-        fuzzFail('UNINSTALL despite the locks of $locked');
+      if (!force && lockedInForce.isNotEmpty) {
+        fuzzFail('UNINSTALL despite the locks in force of $lockedInForce');
       }
       uninstalling = true;
     }
@@ -493,7 +1002,8 @@ final class _Model {
         lastKnownTrustedTime: h.clock.lastKnownTrustedTime,
       );
     }
-    h.build(StateStore(h.paths).load());
+    final loaded = StateStore(h.paths).load();
+    h.build(loaded);
     pending.clear(); // Challenges live in memory only.
     // A lock that ended but was not saved yet comes back when the trusted
     // time is lost (it cannot end without it): stricter, so accepted. The
@@ -509,10 +1019,18 @@ final class _Model {
         log.add('lock of ${block.id} back after restart');
       }
     }
+    vpn.adoptAfterRestart(
+      loaded,
+      keepTrustedTime: keepTrustedTime,
+      hadUnsavedAdvance: hadUnsavedAdvance,
+      anyLockInForce: _anyLockInForceNow(),
+      trustedNow: h.clock.trustedNow,
+    );
+    hadUnsavedAdvance = false;
     log.add('restart (trusted time ${keepTrustedTime ? 'kept' : 'lost'})');
   }
 
-  /// Checks every promise of the locks known to the model.
+  /// Checks every promise of the locks and « Mon VPN » known to the model.
   void checkInvariants() {
     final state = engine.state;
     final trusted = h.clock.trustedNow;
@@ -522,12 +1040,12 @@ final class _Model {
     for (final MapEntry(key: id, value: model) in locks.entries.toList()) {
       final block = state.blockById(id);
       final lock = model.lock;
+      final expired = lock.until != null && !trueNow.isBefore(lock.until!);
       final countdownOver = switch (lock.exitState) {
         CountdownRunning(:final endsAt) => !trueNow.isBefore(endsAt),
         ExitIdle() => false,
       };
-      final mayEnd =
-          trusted != null && (!trueNow.isBefore(lock.until!) || countdownOver);
+      final mayEnd = trusted != null && (expired || countdownOver);
       if (block == null || block.lock == null) {
         if (!mayEnd && !model.lifted) {
           fuzzFail(
@@ -558,8 +1076,15 @@ final class _Model {
       model
         ..block = block
         ..lock = block.lock!;
+      final view = engine.blockView(id);
+      if (view.lockInForce != _modelLockInForce(block, trusted)) {
+        fuzzFail(
+          'lockInForce of "$id" is ${view.lockInForce}, oracle expects '
+          '${_modelLockInForce(block, trusted)} at $trusted',
+        );
+      }
       // Fail-closed: without trusted time a locked block is enforced.
-      if (trusted == null && !engine.blockView(id).active) {
+      if (trusted == null && !view.active) {
         fuzzFail('locked "$id" inactive without trusted time');
       }
     }
@@ -573,6 +1098,12 @@ final class _Model {
         );
       }
     }
+    // Check « Mon VPN » against the independent model and central invariant.
+    vpn.checkView(
+      engine.vpnView(),
+      anyLockInForce: _anyLockInForceNow(),
+      trustedNow: trusted,
+    );
     final saved = engine.blocks.settle(
       StateStore(h.paths).load(),
       EvaluationTime(
@@ -599,8 +1130,16 @@ final class _Model {
         '${old.schedule.toJson()} -> ${block.schedule.toJson()}',
       );
     }
-    if (lock.until!.isBefore(model.lock.until!)) {
+    if (lock.mode != model.lock.mode) fuzzFail('$what changed lock mode');
+    if (model.lock.until != null &&
+        (lock.until == null || lock.until!.isBefore(model.lock.until!))) {
       fuzzFail('$what shortened a lock: ${model.lock.until} -> ${lock.until}');
+    }
+    if (lock.freezeBefore < model.lock.freezeBefore) {
+      fuzzFail(
+        '$what reduced freeze: ${model.lock.freezeBefore} -> '
+        '${lock.freezeBefore}',
+      );
     }
     if (lock.exitPolicy != model.lock.exitPolicy) {
       fuzzFail('$what changed an exit policy');
@@ -623,6 +1162,7 @@ bool _isValidDomain(String d) {
 Future<void> _engineModel(Random r) async {
   final h = await EngineHarness.create(
     trustedTime: r.chance(0.8),
+    limits: r.chance(0.75) ? _longLockLimits : LockLimits.dev,
     uninstaller: (_) async {},
   );
   final log = <String>[];
@@ -636,6 +1176,9 @@ Future<void> _engineModel(Random r) async {
             id: id,
             name: 'Bloc $id',
             domains: [r.domain()].where(_isValidDomain),
+            schedule: r.chance(0.5)
+                ? const AlwaysSchedule()
+                : randomSchedule(r),
           ),
         ),
       );
@@ -677,9 +1220,13 @@ Future<void> _engineDegraded(Random r) async {
   final model = _Model(h, r, log);
   try {
     final before = h.engine.state.encode();
+    final initialVpn = h.engine.vpnView();
+    if (initialVpn.current.id != kNoVpnId || initialVpn.pending != null) {
+      fuzzFail('degraded vpnView must allow no VPN and have no pending change');
+    }
     for (var i = 0, n = r.range(5, 30); i < n; i++) {
       final id = r.pick(_Model.ids);
-      final Future<Object?> Function() action = switch (r.nextInt(8)) {
+      final Future<Object?> Function() action = switch (r.nextInt(10)) {
         0 => () => h.engine.createBlock(
           CreateBlockRequest(id: id, name: 'X', domains: const ['x.com']),
         ),
@@ -695,6 +1242,10 @@ Future<void> _engineDegraded(Random r) async {
         4 => () => h.engine.startExit(id),
         5 => () => h.engine.startFallback(),
         6 => () => h.engine.setup(h.gateway.validKey),
+        7 => () => h.engine.setVpn(
+          SetVpnRequest(r.pick(_VpnModel.allValidList)),
+        ),
+        8 => () => h.engine.cancelVpnChange(),
         _ => () => h.engine.cancelExit(id),
       };
       try {
@@ -709,6 +1260,10 @@ Future<void> _engineDegraded(Random r) async {
       }
       if (h.engine.state.encode() != before) {
         fuzzFail('state changed in the degraded mode');
+      }
+      final vpnView = h.engine.vpnView();
+      if (vpnView.current.id != kNoVpnId || vpnView.pending != null) {
+        fuzzFail('degraded vpnView changed (${vpnView.current.id})');
       }
       if (r.chance(0.2)) model.advance(Duration(seconds: r.range(1, 600)));
     }

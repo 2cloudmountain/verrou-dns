@@ -148,13 +148,38 @@ final class RawResponse {
 Future<RawResponse?> rawExchange(int port, List<int> request) async {
   final socket = await Socket.connect(InternetAddress.loopbackIPv4, port);
   final received = BytesBuilder(copy: false);
+  final readDone = Completer<void>();
+  // A reset while writing (e.g. the server answered and closed before
+  // draining a large refused body) fails both the sink and the read stream
+  // in dart:io; attach handlers to both before writing so no SocketException
+  // escapes as an unhandled async error.
+  unawaited(
+    socket.done.catchError((Object _) {}, test: (e) => e is SocketException),
+  );
+  socket.listen(
+    received.add,
+    onError: (Object error, StackTrace stack) {
+      if (!readDone.isCompleted) {
+        if (error is SocketException) {
+          readDone.complete();
+        } else {
+          readDone.completeError(error, stack);
+        }
+      }
+    },
+    onDone: () {
+      if (!readDone.isCompleted) readDone.complete();
+    },
+    cancelOnError: true,
+  );
   try {
-    final done = socket.listen(received.add).asFuture<void>();
-    socket.add(request);
-    await socket.flush();
-    await done.timeout(const Duration(seconds: 10));
-  } on SocketException {
-    // Reset by the server (e.g. body refused): judged on what arrived.
+    try {
+      socket.add(request);
+      await socket.flush().timeout(const Duration(seconds: 10));
+    } on SocketException {
+      // Reset by the server (e.g. body refused): still drain what arrived.
+    }
+    await readDone.future.timeout(const Duration(seconds: 10));
   } on TimeoutException {
     fuzzFail('no answer within 10 s');
   } finally {
@@ -245,6 +270,7 @@ String _randomPath(Random r) {
     '/v1/blocks/$id/exit',
     '/v1/setup',
     '/v1/fallback',
+    '/v1/vpn',
     '/v1/uninstall',
     '/v1/events',
     '/v1/',
@@ -264,8 +290,35 @@ String _randomPath(Random r) {
   };
 }
 
+/// A valid-looking body for `PUT /v1/vpn`: known ids, unknown ids, wrong
+/// types, or a missing `vpn` field.
+Object? _vpnBodyJson(Random r) => {
+  if (r.chance(0.85))
+    'vpn': r.pick<Object?>([
+      'none',
+      'surfshark',
+      'nordvpn',
+      'protonvpn',
+      'mullvad',
+      'expressvpn',
+      'unknown',
+      'SURFSHARK',
+      '',
+      r.text(r.range(0, 40)),
+      null,
+      42,
+      true,
+      const ['surfshark'],
+      const {'id': 'surfshark'},
+    ]),
+};
+
 /// A valid-looking body for the endpoints, often damaged.
-Object? _bodyJson(Random r) {
+Object? _bodyJson(Random r, {String? target}) {
+  if (target != null && target.startsWith('/v1/vpn') && r.chance(0.75)) {
+    final valid = _vpnBodyJson(r);
+    return r.chance(0.3) ? r.mutateJson(valid) : valid;
+  }
   final valid = r.pick<Object? Function()>([
     () => {
       if (r.chance(0.5)) 'id': r.pick(const ['b3', 'b1', 'new-one']),
@@ -301,6 +354,7 @@ Object? _bodyJson(Random r) {
     () => {
       'apiKey': r.pick(['good-key', 'bad', '', r.text(r.range(0, 99))]),
     },
+    () => _vpnBodyJson(r),
     () => {
       'force': r.pick<Object?>([true, false, null, 'yes']),
     },
@@ -309,17 +363,17 @@ Object? _bodyJson(Random r) {
   return r.chance(0.4) ? r.mutateJson(valid) : valid;
 }
 
-List<int> _body(Random r) => switch (r.nextInt(12)) {
+List<int> _body(Random r, {required String target}) => switch (r.nextInt(12)) {
   0 => const [],
   1 => r.bytes(r.range(1, 200)), // Not UTF-8 most of the time.
   2 => utf8.encode(' ' * ((1 << 20) + r.range(-2, 2))), // Around the limit.
-  _ => utf8.encode(r.jsonText(_bodyJson(r))),
+  _ => utf8.encode(r.jsonText(_bodyJson(r, target: target))),
 };
 
 _Request _randomRequest(Random r, ApiFixture f) {
   final method = r.chance(0.9)
-      ? r.pick(const ['GET', 'POST', 'PATCH', 'DELETE'])
-      : r.pick(const ['PUT', 'HEAD', 'OPTIONS', 'TRACE', 'get', 'FOO']);
+      ? r.pick(const ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])
+      : r.pick(const ['HEAD', 'OPTIONS', 'TRACE', 'get', 'FOO']);
   final headers = <(String, String)>[];
   var authorized = true;
   bool? unclear;
@@ -422,14 +476,28 @@ _Request _randomRequest(Random r, ApiFixture f) {
   if (headers.any((h) => h.$2.contains('\n') || h.$2.contains('\r'))) {
     unclear = true;
   }
+  final target = _randomPath(r);
   return (
     method: method,
-    target: _randomPath(r),
+    target: target,
     headers: headers,
-    body: _body(r),
+    body: _body(r, target: target),
     authorized: unclear == true ? null : authorized,
   );
 }
+
+const _standardMethods = {'GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'};
+final _cleanTarget = RegExp(r'^/[A-Za-z0-9/._-]{0,255}$');
+final _cleanHeaderValue = RegExp(r'^[\x20-\x7E]{0,255}$');
+
+/// Whether [request] is syntactically clean with no unread body to trigger a
+/// peer reset, so the server must parse and answer it.
+bool _mustBeAnswered(_Request request) =>
+    request.authorized == true &&
+    request.body.isEmpty &&
+    _standardMethods.contains(request.method) &&
+    _cleanTarget.hasMatch(request.target) &&
+    request.headers.every((h) => _cleanHeaderValue.hasMatch(h.$2));
 
 /// Statuses the API may answer (500 is a bug: an unexpected exception).
 const _allowedStatuses = {
@@ -457,8 +525,13 @@ Future<void> _checkResponse(
       '${request.method} ${request.target} '
       '${request.headers}';
   if (response == null) {
-    // dart:io may drop a request it cannot parse; nothing may change then.
+    // dart:io may drop a request it cannot parse, or reset mid-body when the
+    // server closes before draining a body; nothing may change then, and a
+    // clean bodyless request must always be answered.
     if (stateAfter != stateBefore) fuzzFail('state changed, no answer');
+    if (_mustBeAnswered(request)) {
+      fuzzFail('no answer to valid request: $description');
+    }
     return;
   }
   f.checkNoSecretIn(response.body);
@@ -528,6 +601,13 @@ Future<void> _http(Random r) async {
         if (json case {'challenge': {'sessionId': final String id}}) {
           f.rememberSession(id);
         }
+      }
+      if (response != null &&
+          response.status == 200 &&
+          request.method != 'HEAD' &&
+          (request.target == '/v1/vpn' ||
+              request.target.startsWith('/v1/vpn?'))) {
+        VpnView.fromJson(asJsonMap(jsonDecode(response.body), 'vpn'));
       }
       await _checkResponse(f, request, response, before);
       // Expired locks and countdowns: the clock moves on now and then.
