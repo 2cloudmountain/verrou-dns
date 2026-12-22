@@ -162,7 +162,7 @@ void main() {
       CreateBlockRequest(id: 'b', name: 'B', domains: const ['b.example']),
     );
     h.dns.leaks.add('b.example');
-    h.engine.reportListenerError('port 53 pris');
+    h.engine.reportListenerError('dns', 'port 53 pris');
 
     final line = await h.engine.confirmUpdateStartup();
 

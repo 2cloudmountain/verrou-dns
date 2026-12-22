@@ -25,6 +25,7 @@ import 'package:verroudns_daemon/src/engine/dns_control.dart';
 import 'package:verroudns_daemon/src/engine/engine.dart';
 import 'package:verroudns_daemon/src/logging/daemon_logger.dart';
 import 'package:verroudns_daemon/src/logging/log_rotation.dart';
+import 'package:verroudns_daemon/src/net/retrying_listener.dart';
 import 'package:verroudns_daemon/src/storage/client_token.dart';
 import 'package:verroudns_daemon/src/storage/data_paths.dart';
 import 'package:verroudns_daemon/src/storage/degraded_store.dart';
@@ -69,8 +70,9 @@ const int exitIoError = 74;
 const int exitOutOfDescriptors = 71;
 const int exitConfig = 78;
 
-/// How often the engine retries to bind port 53 (decision 008).
-const Duration kDnsBindRetry = Duration(seconds: 15);
+/// How often the engine retries to bind port 53 (decision 008) and the port
+/// of the API.
+const Duration kBindRetry = Duration(seconds: 15);
 
 /// Options of `verroudns run`.
 final class RunOptions {
@@ -103,7 +105,7 @@ final class _Host {
     required this.dnsAddresses,
     required this.dnsPort,
     required this.apiPort,
-    required this.retryDnsBind,
+    required this.retryBind,
     required this.description,
     this.stateCopy,
     this.uninstaller,
@@ -118,8 +120,8 @@ final class _Host {
   final int dnsPort;
   final int apiPort;
 
-  /// Service: keep retrying port 53 instead of exiting.
-  final bool retryDnsBind;
+  /// Service: keep retrying a port that is taken instead of exiting.
+  final bool retryBind;
   final String description;
 
   /// Spare copy of the state (decision 024, D7), `null` in the dry run.
@@ -359,37 +361,56 @@ Future<int> runEngine(
     log: logger.forComponent('engine'),
   );
 
-  final listener = _DnsListener(
-    resolver: resolver,
-    addresses: host.dnsAddresses,
+  final retryEvery = host.retryBind ? kBindRetry : null;
+  final dnsLog = logger.forComponent('dns');
+  void onDnsError(String? error) => engine.reportListenerError('dns', error);
+  final dnsListener = RetryingListener<DnsServer>(
+    name: 'DNS local',
     port: host.dnsPort,
-    retry: host.retryDnsBind,
-    log: logger.forComponent('dns'),
-    onError: engine.reportListenerError,
+    // It opens its own sockets again when it loses one.
+    open: (_) => DnsServer.bind(
+      resolver: resolver,
+      addresses: host.dnsAddresses,
+      port: host.dnsPort,
+      log: dnsLog,
+      onError: onDnsError,
+    ),
+    shut: (server) => server.close(),
+    log: dnsLog,
+    onError: onDnsError,
+    retryEvery: retryEvery,
+  );
+  final apiLog = logger.forComponent('api');
+  final apiListener = RetryingListener<ApiServer>(
+    name: 'API locale',
+    port: host.apiPort,
+    open: (lost) => ApiServer.bind(
+      engine: engine,
+      token: token,
+      adminToken: adminToken,
+      port: host.apiPort,
+      log: apiLog,
+      onLost: lost,
+    ),
+    shut: (server) => server.close(),
+    log: apiLog,
+    onError: (error) => engine.reportListenerError('api', error),
+    retryEvery: retryEvery,
   );
   // Before the first query: no answer goes out unfiltered at startup.
   engine.loadFilters();
-  if (!await listener.start()) {
-    err.writeln(
-      'Port DNS ${host.dnsPort} indisponible : ${listener.lastError}',
-    );
+  if (!await dnsListener.start()) {
+    err.writeln('DNS local : ${dnsListener.lastError}.');
     await dns.close();
     engine.bypassList?.close();
     timeProbe.close();
     return exitUnavailable;
   }
-  final ApiServer api;
-  try {
-    api = await ApiServer.bind(
-      engine: engine,
-      token: token,
-      adminToken: adminToken,
-      port: host.apiPort,
-      log: logger.forComponent('api'),
-    );
-  } on SocketException catch (e) {
-    err.writeln('Port de l’API ${host.apiPort} indisponible : ${e.message}');
-    await listener.close();
+  // The DNS goes on without the API: a program on its port must not leave the
+  // whole machine without Internet.
+  if (!await apiListener.start()) {
+    err.writeln('API locale : ${apiListener.lastError}.');
+    await dnsListener.close();
     await dns.close();
     engine.bypassList?.close();
     timeProbe.close();
@@ -410,7 +431,9 @@ Future<int> runEngine(
     )
     ..info(
       'run',
-      'API locale : 127.0.0.1:${api.port}. Données : ${paths.directory.path}',
+      'API locale : 127.0.0.1:'
+          '${apiListener.server?.port ?? host.apiPort}. '
+          'Données : ${paths.directory.path}',
     );
   if (openFiles != null) {
     logger.info('run', 'Fichiers ouverts autorisés : $openFiles.');
@@ -463,8 +486,8 @@ Future<int> runEngine(
   for (final subscription in signals) {
     await subscription.cancel();
   }
-  await api.close();
-  await listener.close();
+  await apiListener.close();
+  await dnsListener.close();
   await engine.stop();
   timeProbe.close();
   logger.info('run', 'Moteur arrêté.');
@@ -480,7 +503,7 @@ _Host _dryRunHost(RunOptions options) {
     dnsAddresses: [InternetAddress.loopbackIPv4],
     dnsPort: options.dnsPort,
     apiPort: options.apiPort,
-    retryDnsBind: false,
+    retryBind: false,
     description: 'mode DryRun : rien n’est modifié sur le système.',
   );
 }
@@ -506,7 +529,7 @@ _Host _windowsHost(SystemClock systemClock) {
     dnsAddresses: [InternetAddress.loopbackIPv4, InternetAddress.loopbackIPv6],
     dnsPort: 53,
     apiPort: kApiPort,
-    retryDnsBind: true,
+    retryBind: true,
     description: 'service Windows ${layout.engineService}.',
     stateCopy: windowsStateCopy(layout, commands),
     onTokenCreated: (token, log, {required admin}) async {
@@ -571,7 +594,7 @@ _Host _macHost(SystemClock systemClock) {
     dnsAddresses: [InternetAddress.loopbackIPv4, InternetAddress.loopbackIPv6],
     dnsPort: 53,
     apiPort: kApiPort,
-    retryDnsBind: true,
+    retryBind: true,
     description: 'service launchd ${layout.label(LaunchdJob.engine)}.',
     stateCopy: macStateCopy(layout, commands),
     onTokenCreated: (token, log, {required admin}) async {
@@ -623,74 +646,6 @@ _Host _macHost(SystemClock systemClock) {
       };
     },
   );
-}
-
-/// The local DNS sockets. In the service, a failed bind (port 53 taken) is
-/// logged, shown in the status, and retried every [kDnsBindRetry].
-final class _DnsListener {
-  _DnsListener({
-    required this.resolver,
-    required this.addresses,
-    required this.port,
-    required this.retry,
-    required this.log,
-    required this.onError,
-  });
-
-  final DnsResolver resolver;
-  final List<InternetAddress> addresses;
-  final int port;
-  final bool retry;
-  final void Function(String) log;
-  final void Function(String? error) onError;
-
-  DnsServer? _server;
-  Timer? _timer;
-  bool _closed = false;
-  String? lastError;
-
-  /// `false` when the bind failed and no retry is wanted.
-  Future<bool> start() async {
-    if (await _bind()) return true;
-    if (!retry) return false;
-    _timer = Timer.periodic(kDnsBindRetry, (_) async {
-      if (_server != null || _closed) return;
-      if (await _bind()) _timer?.cancel();
-    });
-    return true;
-  }
-
-  Future<bool> _bind() async {
-    try {
-      _server = await DnsServer.bind(
-        resolver: resolver,
-        addresses: addresses,
-        port: port,
-      );
-      if (lastError != null) log('DNS local : port $port enfin disponible.');
-      lastError = null;
-      onError(null);
-      return true;
-    } on SocketException catch (e) {
-      final message =
-          'port DNS $port indisponible (${e.osError?.message ?? e.message})';
-      if (message != lastError) {
-        final next = retry
-            ? ' ; nouvel essai toutes les ${kDnsBindRetry.inSeconds} s'
-            : '';
-        log('DNS local : $message$next.');
-      }
-      lastError = message;
-      onError('DNS local : $message');
-      return false;
-    }
-  }
-
-  Future<void> close() async {
-    _closed = true;
-    _timer?.cancel();
-    await _server?.close();
-  }
 }
 
 /// Upstream of the degraded mode: every query fails, so the resolver answers

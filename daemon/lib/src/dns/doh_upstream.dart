@@ -34,6 +34,10 @@ final class DohUpstream implements ReconnectingUpstream {
   static const _mediaType = 'application/dns-message';
   static const _maxResponseLength = 65535;
   static const _idleTimeout = Duration(seconds: 30);
+
+  /// HTTP/1.1 carries one query per connection. The next ones wait inside
+  /// their own timeout, so a few names slow to resolve must not hold them all.
+  static const _maxConnections = 32;
   static DateTime _systemNow() => const RealSystemClock().now();
 
   final DohEndpoint endpoint;
@@ -63,7 +67,7 @@ final class DohUpstream implements ReconnectingUpstream {
     ..findProxy = ((_) => 'DIRECT')
     ..connectionTimeout = timeout
     ..idleTimeout = _idleTimeout
-    ..maxConnectionsPerHost = 8
+    ..maxConnectionsPerHost = _maxConnections
     ..connectionFactory = connector.call;
 
   @override

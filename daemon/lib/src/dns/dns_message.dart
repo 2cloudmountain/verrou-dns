@@ -259,6 +259,14 @@ final class DnsResponseInfo {
   final int? negativeTtl;
 }
 
+/// Returns a copy of [message], an answer to the same question as [query],
+/// with the ID and the question exactly as [query] wrote them: some clients
+/// check that the letter case comes back.
+Uint8List answerFor(DnsQuery query, Uint8List message) => withId(
+  message,
+  query.id,
+)..setRange(dnsHeaderLength, query.questionEnd, query.bytes, dnsHeaderLength);
+
 /// Returns a copy of [message] with its ID set to [id].
 Uint8List withId(Uint8List message, int id) {
   final out = Uint8List.fromList(message);
@@ -368,6 +376,8 @@ final class _Reader {
   final Uint8List bytes;
 
   static const _maxNameLength = 255;
+  static const _dot = 0x2E;
+  static const _backslash = 0x5C;
   static const _maxPointerJumps = 32;
 
   /// Offsets of the fixed fields (TYPE, CLASS, TTL, RDLENGTH: 10 bytes) of
@@ -412,7 +422,8 @@ final class _Reader {
 
   /// Reads a possibly compressed name at [start] (uncompressed only when
   /// [allowPointers] is false). Returns the name in lowercase ASCII and the
-  /// offset just after it (in the original stream).
+  /// offset just after it (in the original stream). A dot inside a label is
+  /// escaped (RFC 1035 §5.1), otherwise two names would share one cache entry.
   ///
   /// A compression pointer must aim strictly before the start of the part
   /// of the name being read, at bytes already read (RFC 1035 §4.1.4,
@@ -464,8 +475,10 @@ final class _Reader {
           }
           labels.add(
             String.fromCharCodes([
-              for (final c in bytes.sublist(offset + 1, offset + 1 + len))
+              for (final c in bytes.sublist(offset + 1, offset + 1 + len)) ...[
+                if (c == _dot || c == _backslash) _backslash,
                 _toLowerAscii(c),
+              ],
             ]),
           );
           offset += len + 1;

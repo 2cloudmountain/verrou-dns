@@ -14,6 +14,7 @@ import 'package:verroudns_daemon/src/storage/client_token.dart';
 /// pages cannot call it) and `Host: 127.0.0.1:<port>`.
 final class ApiServer {
   ApiServer._(
+    this._listener,
     this._server,
     this.engine,
     this._token,
@@ -24,20 +25,43 @@ final class ApiServer {
   /// Listens on 127.0.0.1:[port] (0: a free port, for tests).
   ///
   /// [adminToken] (`admin.token`) is asked, in the [kAdminTokenHeader]
-  /// header, before uninstalling (decision 015, F5).
+  /// header, before uninstalling (decision 015, F5). [onLost] is called if
+  /// the listening socket closes by itself.
   static Future<ApiServer> bind({
     required Engine engine,
     required String token,
     required String adminToken,
     int port = kApiPort,
     void Function(String message)? log,
+    void Function()? onLost,
   }) async {
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
-    final api = ApiServer._(server, engine, token, adminToken, log ?? (_) {});
+    final listener = await ServerSocket.bind(
+      InternetAddress.loopbackIPv4,
+      port,
+    );
+    late final HttpServer server;
+    server = HttpServer.listenOn(
+      _GatedServerSocket(
+        listener,
+        () => server.connectionsInfo().total < maxOpenConnections,
+      ),
+    );
+    final api = ApiServer._(
+      listener,
+      server,
+      engine,
+      token,
+      adminToken,
+      log ?? (_) {},
+    );
     server.listen(
       (request) => unawaited(api._handle(request)),
       // Never fatal: the API must keep serving the other clients.
       onError: (Object e) => api._log('API : erreur du serveur HTTP : $e'),
+      // dart:io closes a listening socket after an error on it.
+      onDone: () {
+        if (!api._closed) onLost?.call();
+      },
     );
     return api;
   }
@@ -45,6 +69,11 @@ final class ApiServer {
   /// HTTP connections open at once, idle ones included; beyond, `503`
   /// (decision 015, F15). Upgraded WebSockets are counted apart.
   static const int maxHttpConnections = 64;
+
+  /// Connections accepted at once, silent ones included; beyond, closed at
+  /// once. The `503` above only answers a request: a local program could
+  /// open connections without a word until the engine had no descriptor left.
+  static const int maxOpenConnections = 2 * maxHttpConnections;
 
   /// WebSocket connections open at once; beyond, `503` (decision 015, F15).
   static const int maxWebSockets = 8;
@@ -55,12 +84,15 @@ final class ApiServer {
 
   static const int _maxBodyBytes = 1 << 20;
 
+  /// Closed by [close]: `HttpServer.listenOn` leaves it to its owner.
+  final ServerSocket _listener;
   final HttpServer _server;
   final Engine engine;
   final String _token;
   final String _adminToken;
   final void Function(String message) _log;
   final _sockets = <WebSocket>{};
+  bool _closed = false;
 
   /// WebSockets open or being opened (counted before the upgrade, so
   /// concurrent upgrades cannot exceed [maxWebSockets]).
@@ -69,9 +101,11 @@ final class ApiServer {
   int get port => _server.port;
 
   Future<void> close() async {
+    _closed = true;
     for (final socket in _sockets.toList()) {
       await socket.close();
     }
+    await _listener.close();
     await _server.close(force: true);
   }
 
@@ -470,4 +504,31 @@ final class _HttpError implements Exception {
 
   final int status;
   final ApiError error;
+}
+
+/// A [ServerSocket] that closes at once the connections its `accept` refuses.
+final class _GatedServerSocket extends StreamView<Socket>
+    implements ServerSocket {
+  _GatedServerSocket(this._inner, bool Function() accept)
+    : super(
+        _inner.where((socket) {
+          if (accept()) return true;
+          socket.destroy();
+          return false;
+        }),
+      );
+
+  final ServerSocket _inner;
+
+  @override
+  InternetAddress get address => _inner.address;
+
+  @override
+  int get port => _inner.port;
+
+  @override
+  Future<ServerSocket> close() async {
+    await _inner.close();
+    return this;
+  }
 }

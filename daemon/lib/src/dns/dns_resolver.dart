@@ -164,7 +164,7 @@ final class DnsResolver {
     try {
       final (response, info) = await _forward(query, upstream);
       _emit(query.question, DnsOutcome.forwarded);
-      return _fit(withId(response, query.id), query, transport, info);
+      return _fit(answerFor(query, response), query, transport, info);
     } on Object catch (e) {
       // The upstream was replaced while this query was on its way : its
       // socket may have been closed under it. Asked again once from the

@@ -55,6 +55,7 @@ void main() {
       await h.engine.networkChanged();
 
       expect(h.dns.connectionResets, 1);
+      expect(h.dns.cacheClears, 1, reason: 'its clock stopped in the sleep');
       expect(system.runs, 1);
     });
 

@@ -430,6 +430,42 @@ void main() {
       },
     );
 
+    test('silent connections beyond ${ApiServer.maxOpenConnections} are '
+        'closed at once', () async {
+      var refused = 0;
+      final silent = [
+        for (var i = 0; i < ApiServer.maxOpenConnections + 20; i++)
+          await Socket.connect(InternetAddress.loopbackIPv4, api.port),
+      ];
+      for (final socket in silent) {
+        socket.listen(
+          (_) {},
+          onError: (Object _) => refused++,
+          onDone: () => refused++,
+          cancelOnError: true,
+        );
+      }
+
+      await eventually(() async => refused >= 20);
+      expect(refused, 20);
+
+      for (final socket in silent) {
+        socket.destroy();
+      }
+      await eventually(
+        () async => (await call('GET', '/v1/status')).$1 == HttpStatus.ok,
+      );
+    });
+
+    test('closing frees the port', () async {
+      final port = api.port;
+      await api.close();
+      await expectLater(
+        Socket.connect(InternetAddress.loopbackIPv4, port),
+        throwsA(isA<SocketException>()),
+      );
+    });
+
     test('an unexpected error in a handler is 500 INTERNAL_ERROR; the '
         'server and the other connections go on', () async {
       final logs = <String>[];

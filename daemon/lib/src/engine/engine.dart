@@ -137,7 +137,9 @@ final class Engine {
 
   Set<String>? _lastBlocked;
   String? _systemError;
-  String? _listenerError;
+
+  /// Problems of the local servers (DNS, API), by name.
+  final _listenerErrors = <String, String>{};
   String? _lastCopyError;
   String? _lastStatusKey;
   Duration? _lastDnsProbe;
@@ -248,11 +250,15 @@ final class Engine {
     if (!_done.isCompleted) _done.complete();
   }
 
-  /// The local DNS server could not take its port (`null`: it did). Shown
-  /// with the system errors of the status.
-  void reportListenerError(String? error) {
-    if (error == _listenerError) return;
-    _listenerError = error;
+  /// The local server [listener] (DNS, API) does not listen (`null`: it
+  /// does). Shown with the system errors of the status.
+  void reportListenerError(String listener, String? error) {
+    if (error == _listenerErrors[listener]) return;
+    if (error == null) {
+      _listenerErrors.remove(listener);
+    } else {
+      _listenerErrors[listener] = error;
+    }
     _emitIfStatusChanged();
   }
 
@@ -274,7 +280,7 @@ final class Engine {
       systemAdapter: system.label,
       systemError: [
         ?_systemError,
-        ?_listenerError,
+        ..._listenerErrors.values,
         ?store.copyError,
         ?system.warning,
       ].join(' ; ').nullIfEmpty,
@@ -751,7 +757,7 @@ final class Engine {
         ...applyBypassExceptions(list.domains, vpnById(current.vpnId)).take(1),
     ];
     return [
-      ?_listenerError,
+      ..._listenerErrors.values,
       if (list == null) 'liste anti-contournement absente',
       for (final domain in samples)
         if (!dns.blocks(domain)) 'le filtre laisse passer $domain',
@@ -933,9 +939,16 @@ final class Engine {
 
   /// The network changed (macOS watcher: new network, wake, VPN): new
   /// connections to the DNS servers, and the system settings applied at once.
-  Future<void> networkChanged() {
-    if (!_closed && !_uninstalling) dns.resetConnections();
-    return enforceSystem();
+  ///
+  /// The answers kept are dropped: the clock of the cache stops while the
+  /// machine sleeps, and another network may answer otherwise.
+  Future<void> networkChanged() async {
+    if (!_closed && !_uninstalling) {
+      dns
+        ..resetConnections()
+        ..clearCache();
+    }
+    await enforceSystem();
   }
 
   Future<void>? _enforcing;
@@ -1227,7 +1240,7 @@ final class Engine {
     health.reachable,
     dns.upstreamLabel,
     _systemError,
-    _listenerError,
+    _listenerErrors,
     store.copyError,
     _uninstalling,
     degraded?.since,
