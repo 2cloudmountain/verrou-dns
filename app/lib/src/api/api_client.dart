@@ -55,77 +55,82 @@ final class HttpVerrouApi implements VerrouApi {
   final HttpClient _http;
 
   @override
-  Future<EngineStatus> status() async =>
-      EngineStatus.fromJson(await _json('GET', 'status'));
+  Future<EngineStatus> status() =>
+      _json(EngineStatus.fromJson, 'GET', 'status');
 
   @override
-  Future<List<BlockTemplate>> templates() async =>
-      templateListFromJson(await _json('GET', 'templates'));
+  Future<List<BlockTemplate>> templates() =>
+      _json(templateListFromJson, 'GET', 'templates');
 
   @override
-  Future<List<BlockView>> blocks() async =>
-      blockListFromJson(await _json('GET', 'blocks'));
+  Future<List<BlockView>> blocks() => _json(blockListFromJson, 'GET', 'blocks');
 
   @override
-  Future<BlockView> createBlock(CreateBlockRequest request) async =>
-      BlockView.fromJson(await _json('POST', 'blocks', request.toJson()));
+  Future<BlockView> createBlock(CreateBlockRequest request) =>
+      _json(BlockView.fromJson, 'POST', 'blocks', request.toJson());
 
   @override
-  Future<BlockView> updateBlock(String id, UpdateBlockRequest request) async =>
-      BlockView.fromJson(
-        await _json('PATCH', 'blocks/${_id(id)}', request.toJson()),
-      );
+  Future<BlockView> updateBlock(String id, UpdateBlockRequest request) =>
+      _json(BlockView.fromJson, 'PATCH', 'blocks/${_id(id)}', request.toJson());
 
   @override
   Future<void> deleteBlock(String id) => _send('DELETE', 'blocks/${_id(id)}');
 
   @override
-  Future<BlockView> lock(String id, LockRequest request) async =>
-      BlockView.fromJson(
-        await _json('POST', 'blocks/${_id(id)}/lock', request.toJson()),
-      );
+  Future<BlockView> lock(String id, LockRequest request) => _json(
+    BlockView.fromJson,
+    'POST',
+    'blocks/${_id(id)}/lock',
+    request.toJson(),
+  );
 
   @override
-  Future<BlockView> extendLock(String id, ExtendLockRequest request) async =>
-      BlockView.fromJson(
-        await _json('PATCH', 'blocks/${_id(id)}/lock', request.toJson()),
-      );
+  Future<BlockView> extendLock(String id, ExtendLockRequest request) => _json(
+    BlockView.fromJson,
+    'PATCH',
+    'blocks/${_id(id)}/lock',
+    request.toJson(),
+  );
 
   @override
   Future<void> removeLock(String id) =>
       _send('DELETE', 'blocks/${_id(id)}/lock');
 
   @override
-  Future<ExitStarted> startExit(String id, {String? password}) async =>
-      ExitStarted.fromJson(
-        await _json(
-          'POST',
-          'blocks/${_id(id)}/exit',
-          password == null ? null : ExitRequest(password: password).toJson(),
-        ),
-      );
+  Future<ExitStarted> startExit(String id, {String? password}) => _json(
+    ExitStarted.fromJson,
+    'POST',
+    'blocks/${_id(id)}/exit',
+    password == null ? null : ExitRequest(password: password).toJson(),
+  );
 
   @override
   Future<void> cancelExit(String id) =>
       _send('DELETE', 'blocks/${_id(id)}/exit');
 
   @override
-  Future<VpnView> vpn() async => VpnView.fromJson(await _json('GET', 'vpn'));
+  Future<VpnView> vpn() => _json(VpnView.fromJson, 'GET', 'vpn');
 
   @override
-  Future<VpnView> setVpn(SetVpnRequest request) async =>
-      VpnView.fromJson(await _json('PUT', 'vpn', request.toJson()));
+  Future<VpnView> setVpn(SetVpnRequest request) =>
+      _json(VpnView.fromJson, 'PUT', 'vpn', request.toJson());
 
   @override
-  Future<VpnView> cancelVpnChange() async =>
-      VpnView.fromJson(await _json('DELETE', 'vpn'));
+  Future<VpnView> cancelVpnChange() => _json(VpnView.fromJson, 'DELETE', 'vpn');
 
   @override
   void close() => _http.close(force: true);
 
   static String _id(String id) => Uri.encodeComponent(id);
 
-  Future<JsonMap> _json(String method, String path, [JsonMap? body]) async {
+  /// The reply read by [parse]. An unexpected shape (another version of the
+  /// engine, another program on the port) is a failure like the others.
+  Future<T> _json<T>(
+    T Function(JsonMap json) parse,
+    String method,
+    String path, [
+    JsonMap? body,
+  ]) async {
     final json = await _send(method, path, body);
     if (json == null) {
       throw ApiException(
@@ -133,7 +138,11 @@ final class HttpVerrouApi implements VerrouApi {
         ApiError(ErrorCodes.internalError, 'Réponse vide du moteur.'),
       );
     }
-    return json;
+    try {
+      return parse(json);
+    } on Exception {
+      throw _unreadable(0);
+    }
   }
 
   Future<JsonMap?> _send(String method, String path, [JsonMap? body]) async {
@@ -173,17 +182,22 @@ final class HttpVerrouApi implements VerrouApi {
     try {
       json = text.isEmpty ? null : asJsonMap(jsonDecode(text), 'reply');
     } on FormatException {
-      throw ApiException(
-        status,
-        ApiError(ErrorCodes.internalError, 'Réponse illisible du moteur.'),
-      );
+      throw _unreadable(status);
     }
     if (status >= 200 && status < 300) return json;
-    throw ApiException(
-      status,
-      json != null && json['error'] != null
+    final ApiError error;
+    try {
+      error = json != null && json['error'] != null
           ? ApiError.fromJson(json)
-          : ApiError(ErrorCodes.internalError, 'Réponse HTTP $status.'),
-    );
+          : ApiError(ErrorCodes.internalError, 'Réponse HTTP $status.');
+    } on Exception {
+      throw _unreadable(status);
+    }
+    throw ApiException(status, error);
   }
+
+  static ApiException _unreadable(int status) => ApiException(
+    status,
+    ApiError(ErrorCodes.internalError, 'Réponse illisible du moteur.'),
+  );
 }

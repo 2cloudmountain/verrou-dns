@@ -204,4 +204,25 @@ void main() {
     );
     expect(requests, isEmpty);
   });
+
+  test('a reply of another shape is an ApiException, not a crash', () async {
+    for (final (status, body) in [
+      (200, <String, Object?>{}),
+      (200, <String, Object?>{'mode': 3}),
+      (400, <String, Object?>{'error': 3}),
+    ]) {
+      replyStatus = status;
+      replyBody = body;
+      await expectLater(
+        client().status(),
+        throwsA(
+          isA<ApiException>().having(
+            (e) => e.error.message,
+            'message',
+            'Réponse illisible du moteur.',
+          ),
+        ),
+      );
+    }
+  });
 }

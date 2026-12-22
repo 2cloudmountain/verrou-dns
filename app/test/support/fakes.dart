@@ -140,6 +140,7 @@ ChallengeImage challengeImage({
 final class FakeApi implements VerrouApi {
   EngineStatus currentStatus = engineStatus();
   ApiException? statusError;
+  ApiException? blocksError;
   List<BlockView> currentBlocks = [];
   List<BlockTemplate> currentTemplates = [
     BlockTemplate(
@@ -188,6 +189,7 @@ final class FakeApi implements VerrouApi {
   @override
   Future<List<BlockView>> blocks() async {
     calls.add('blocks');
+    if (blocksError case final error?) throw error;
     return currentBlocks;
   }
 
@@ -216,7 +218,10 @@ final class FakeApi implements VerrouApi {
     final result = view(
       old.copyWith(
         name: request.name,
-        domains: request.domains,
+        domains: {
+          ...(request.domains ?? old.domains),
+          ...request.addDomains,
+        }.difference(request.removeDomains.toSet()),
         schedule: request.schedule,
         enabled: request.enabled,
       ),
@@ -419,12 +424,13 @@ List<Override> fakeOverrides({
   LoginItem? loginItem,
   WindowControl? window,
   NotificationSettingsStore? notificationSettings,
+  Duration Function()? monotonic,
 }) => [
   apiProvider.overrideWithValue(api),
   eventsProvider.overrideWithValue(events),
   loginItemProvider.overrideWithValue(loginItem ?? FakeLoginItem()),
   windowControlProvider.overrideWithValue(window ?? FakeWindow()),
-  monotonicClockProvider.overrideWithValue(() => Duration.zero),
+  monotonicClockProvider.overrideWithValue(monotonic ?? () => Duration.zero),
   statusPollIntervalProvider.overrideWithValue(const Duration(hours: 1)),
   // Never the user's settings file.
   notificationSettingsStoreProvider.overrideWithValue(
@@ -448,6 +454,7 @@ Future<void> pumpApp(
   required FakeEvents events,
   LoginItem? loginItem,
   NotificationSettingsStore? notificationSettings,
+  Duration Function()? monotonic,
 }) async {
   useDesktopSize(tester);
   await tester.pumpWidget(
@@ -458,6 +465,7 @@ Future<void> pumpApp(
         events: events,
         loginItem: loginItem,
         notificationSettings: notificationSettings,
+        monotonic: monotonic,
       ),
       child: const VerrouApp(),
     ),

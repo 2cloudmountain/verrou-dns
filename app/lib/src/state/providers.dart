@@ -138,11 +138,16 @@ final class StatusController extends Notifier<StatusSnapshot> {
       status: status,
       receivedAt: ref.read(monotonicClockProvider)(),
     );
-    if (!wasReachable) {
-      ref
-        ..invalidate(blocksProvider)
-        ..invalidate(vpnProvider);
+    // Fetched again too when only that one failed: nothing else would.
+    void fetchAgain(FutureProvider<Object> provider) {
+      final value = ref.read(provider);
+      if (!wasReachable || (value.hasError && !value.isLoading)) {
+        ref.invalidate(provider);
+      }
     }
+
+    fetchAgain(blocksProvider);
+    fetchAgain(vpnProvider);
   }
 }
 

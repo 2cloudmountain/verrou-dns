@@ -109,6 +109,27 @@ void main() {
       expect(find.text('Inactif'), findsOneWidget);
     });
 
+    testWidgets('a list that failed once comes back with the next status', (
+      tester,
+    ) async {
+      api
+        ..currentBlocks = [view(testBlock())]
+        ..blocksError = ApiException(
+          503,
+          ApiError(ErrorCodes.internalError, 'Occupé.'),
+        );
+      await pumpApp(tester, api: api, events: events);
+      await goTo(tester, 'Blocs');
+      expect(find.text('Occupé.'), findsOneWidget);
+
+      api.blocksError = null;
+      await ProviderScope.containerOf(
+        tester.element(find.byType(NavigationRail)),
+      ).read(statusProvider.notifier).refresh();
+      await tester.pumpAndSettle();
+      expect(find.text('YouTube'), findsOneWidget);
+    });
+
     testWidgets('a new block from a template is filled, then created', (
       tester,
     ) async {
@@ -159,7 +180,10 @@ void main() {
       await tapVisible(tester, find.byKey(const ValueKey('block-save')));
       await tester.pumpAndSettle();
 
-      expect(api.updated?.domains, ['youtu.be', 'youtube.com']);
+      expect(api.updated?.toJson(), {
+        'addDomains': ['youtu.be'],
+        'removeDomains': ['ytimg.com'],
+      });
       expect(api.updated?.name, isNull);
     });
 
@@ -303,7 +327,9 @@ void main() {
       await tapVisible(tester, find.byKey(const ValueKey('block-save')));
       await tester.pumpAndSettle();
 
-      expect(api.updated?.domains, ['youtu.be', 'youtube.com', 'ytimg.com']);
+      expect(api.updated?.toJson(), {
+        'addDomains': ['youtu.be'],
+      });
     });
 
     testWidgets('pushing back the end keeps the unsaved edits', (tester) async {
