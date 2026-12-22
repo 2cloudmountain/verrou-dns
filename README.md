@@ -45,6 +45,10 @@ A system engine runs a local DNS server, enforces that DNS and firewall rules ac
   - Desktop app native toolchain: Visual Studio C++ on Windows, or Xcode on macOS.
 - **Windows service wrapper (Windows only):** [WinSW v2.12.0](https://github.com/winsw/winsw/releases/tag/v2.12.0) (`WinSW-x64.exe`), placed in `third_party/winsw/`. The binary is not committed to this repository; its expected SHA-256 hash is checked during build and installation (see [third_party/winsw/README.md](third_party/winsw/README.md)).
 
+## Known limitations
+
+- **VPNs on Windows (Surfshark and potentially other VPNs):** On Windows, enabling the Surfshark desktop app (WireGuard or OpenVPN) while VerrouDNS is installed causes **a complete loss of internet access** (DNS resolution fails). Surfshark's DNS leak protection (Windows Filtering Platform filter) blocks port 53 to every address except Surfshark's own DNS servers — including `127.0.0.1` and `::1` — preventing queries from reaching VerrouDNS's local DNS server, and the Surfshark app does not offer a custom DNS setting. Internet access returns as soon as the VPN is disconnected. **Other Windows VPN clients** that enforce similar DNS leak protection without allowing a local loopback DNS (`127.0.0.1` / `::1`) may cause the same issue. (macOS is not affected.)
+
 ## Build and test
 
 Each operating system must compile its own binary (no cross-compilation).
