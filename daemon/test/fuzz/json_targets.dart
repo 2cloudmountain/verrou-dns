@@ -101,11 +101,6 @@ final _codecs = <_Codec<Object?>>[
     (j) => ExtendLockRequest.fromJson(_map(j)),
     (v) => v.toJson(),
   ),
-  _Codec<SetupRequest>(
-    'SetupRequest',
-    (j) => SetupRequest.fromJson(_map(j)),
-    (v) => v.toJson(),
-  ),
   _Codec<UninstallRequest>(
     'UninstallRequest',
     (j) => UninstallRequest.fromJson(_map(j)),
@@ -245,7 +240,6 @@ Object? _sample(Random r, String codec, JsonMap statusJson) {
       'exitPolicy': {'randomTextLength': 20, 'countdownSeconds': 900},
     },
     'ExtendLockRequest' => {'extendBySeconds': r.pick(fuzzOddNumbers)},
-    'SetupRequest' => {'apiKey': r.text(10)},
     'UninstallRequest' => {'force': r.nextBool()},
     'EngineStatus' => {
       ...status.toJson(),
@@ -462,12 +456,7 @@ Future<void> _stateFiles(Random r) async {
     }
 
     // The other files of the data folder never stop the engine.
-    for (final file in [
-      paths.profile,
-      paths.degradedSince,
-      paths.bootstrap,
-      paths.config,
-    ]) {
+    for (final file in [paths.degradedSince, paths.config]) {
       file.parent.createSync(recursive: true);
       final content = _randomFile(r);
       if (content.bytes != null) {
@@ -478,12 +467,7 @@ Future<void> _stateFiles(Random r) async {
         );
       }
     }
-    final profile = ProfileStore(paths.profile).read();
-    if (profile != null && !EngineState.isValidProfileId(profile)) {
-      fuzzFail('invalid profile id $profile accepted');
-    }
     DegradedSinceStore(paths.degradedSince).read();
-    BootstrapStore(paths.bootstrap).load();
     try {
       EngineConfig.load(paths.config);
     } on FormatException {

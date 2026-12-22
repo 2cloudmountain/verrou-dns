@@ -415,30 +415,6 @@ abstract final class ExitPolicyDefaults {
 
   /// Longest challenge whose image was checked readable (spike S7).
   static const maxChallengeLength = 500;
-
-  /// Length of the "NextDNS is down" fallback challenge (PLAN §3.6): 500
-  /// characters, 20 in development builds so the owner's tests stay short.
-  static const int fallbackChallengeLength = kVerrouDev
-      ? 20
-      : maxChallengeLength;
-}
-
-/// Delays of the "NextDNS is down" fallback mode (PLAN §3.6), shared by the
-/// engine that applies them and the app that explains them. Development
-/// builds use shorter delays (PLAN §7).
-abstract final class FallbackDelays {
-  static const releaseAvailableAfter = Duration(minutes: 5);
-  static const releaseDuration = Duration(minutes: 30);
-  static const devAvailableAfter = Duration(seconds: 30);
-  static const devDuration = Duration(minutes: 5);
-
-  /// Continuous NextDNS DoH failure before the fallback mode is available.
-  static const Duration availableAfter = kVerrouDev
-      ? devAvailableAfter
-      : releaseAvailableAfter;
-
-  /// How long the fallback mode lasts once activated.
-  static const Duration duration = kVerrouDev ? devDuration : releaseDuration;
 }
 
 /// Number of 5-character groups per line, in the challenge image and in the

@@ -31,7 +31,6 @@ const policies = {
   'Firefox Locked': '1',
 };
 const archivePath = r'C:\ProgramData\VerrouDNS-dev-archive-20261208';
-const fakeApiKey = 'secret-test-key-0123456789';
 
 /// A simulated Windows machine with the VerrouDNS-dev engine: what the
 /// system test sees through [E2eHost]. Nothing real is touched.
@@ -40,7 +39,7 @@ const fakeApiKey = 'secret-test-key-0123456789';
 /// each [sleep], as the 15 s health tick would. [faults] injects failures.
 final class FakeMachine implements E2eHost, RescueHost, WindowsE2eOps {
   FakeMachine({this.isAdmin = true, Map<String, String>? env})
-    : env = env ?? {'NEXTDNS_API_KEY': fakeApiKey};
+    : env = env ?? {};
 
   // --- Configuration of the test ---------------------------------------------
 
@@ -78,7 +77,7 @@ final class FakeMachine implements E2eHost, RescueHost, WindowsE2eOps {
   bool dataDirExists = false;
   bool killSwitch = false;
   bool processesKilled = false;
-  bool configured = false;
+  bool _chromeRemoved = false;
   final Set<String> blocked = {};
   DateTime? lockUntil;
   bool archive = false;
@@ -91,9 +90,6 @@ final class FakeMachine implements E2eHost, RescueHost, WindowsE2eOps {
   String xmlContent = '';
   bool exeExists = false;
   bool oldExeExists = false;
-  List<String> resolvedApiAddresses = const ['45.90.28.1', '45.90.30.1'];
-  String profileId = 'abc123';
-  bool profileDeleted = false;
   final Map<String, int> serviceStarts = {engine: 2, guardian: 2};
   bool degraded = false;
   DateTime? degradedSince;
@@ -141,8 +137,10 @@ final class FakeMachine implements E2eHost, RescueHost, WindowsE2eOps {
       ruleStates[r] = 'conforme';
     }
     for (final MapEntry(:key, :value) in policies.entries) {
-      if (key.startsWith('Chrome') && faults.contains('no-policy-repair')) {
-        if (policyValues[key] == null && configured) continue;
+      if (key.startsWith('Chrome') &&
+          faults.contains('no-policy-repair') &&
+          _chromeRemoved) {
+        continue;
       }
       policyValues[key] = value;
     }
@@ -192,14 +190,12 @@ final class FakeMachine implements E2eHost, RescueHost, WindowsE2eOps {
       ..[engine] = null
       ..[guardian] = null;
     archive = true;
-    configured = false;
+    _chromeRemoved = false;
     blocked.clear();
     lockUntil = null;
     degraded = false;
     degradedSince = null;
     stateErasedPending = false;
-    profileDeleted = false;
-    profileId = 'abc123';
   }
 
   bool get _locked => lockUntil != null && clock.isBefore(lockUntil!);
@@ -347,10 +343,7 @@ final class FakeMachine implements E2eHost, RescueHost, WindowsE2eOps {
   bool get companionFilesPresent => companions;
 
   @override
-  Future<CommandOutcome> verroudns(
-    List<String> arguments, {
-    bool withApiKey = false,
-  }) async {
+  Future<CommandOutcome> verroudns(List<String> arguments) async {
     commands.add('verroudns ${arguments.join(' ')}');
     if (_lockOptions(arguments) case final outcome?) return outcome;
     final line = arguments.join(' ');
@@ -368,43 +361,41 @@ final class FakeMachine implements E2eHost, RescueHost, WindowsE2eOps {
         xmlContent = _defaultXml;
         exeExists = true;
         oldExeExists = false;
+        _chromeRemoved = false;
         serviceStarts
           ..[engine] = 2
           ..[guardian] = 2;
         degraded = false;
         degradedSince = null;
         stateErasedPending = false;
-        profileDeleted = false;
-        profileId = 'abc123';
         _enforce();
-        return _out(
-          '== 7/7 ==\nInstallé. Configurer NextDNS : verroudns setup',
-        );
+        return _out('== 7/7 ==\nInstallé.');
       case 'status':
         if (!running || processesKilled) return _err(2, 'injoignable');
+        final bypassLine = faults.contains('bypass-list-warning')
+            ? 'Liste anti-contournement : 15458 domaines, '
+                  'du 22/12/2026 14:00:00 — ATTENTION : téléchargement échoué'
+            : faults.contains('bypass-list-small')
+            ? 'Liste anti-contournement : 42 domaines, du 22/12/2026 14:00:00'
+            : faults.contains('bypass-list-missing')
+            ? 'Liste anti-contournement : absente'
+            : 'Liste anti-contournement : 15458 domaines, '
+                  'du 22/12/2026 14:00:00';
         if (degraded) {
           return _out(
             'VerrouDNS 0.0.1 (dev) — mode : DÉGRADÉ '
-            '(état illisible : dernier profil NextDNS, lecture seule)\n'
-            'Profil NextDNS : $profileId\n'
-            'NextDNS (DoH) : joignable\n'
+            '(état et copie perdus : Internet coupé, lecture seule)\n'
+            'Serveur DNS : Cloudflare joignable\n'
+            '$bypassLine\n'
             'Système : Windows',
           );
         }
-        return configured
-            ? _out(
-                'VerrouDNS 0.0.1 (dev) — mode : normal (NextDNS décide)\n'
-                'Profil NextDNS : $profileId\n'
-                'NextDNS (DoH) : joignable\n'
-                'Système : Windows',
-              )
-            : _out('Mode : configuration');
-      case 'setup':
-        if (!withApiKey || env['NEXTDNS_API_KEY'] != fakeApiKey) {
-          return _err(64, 'aucune clé API fournie');
-        }
-        configured = true;
-        return _out('Clé API acceptée et enregistrée par le moteur.');
+        return _out(
+          'VerrouDNS 0.0.1 (dev) — mode : normal\n'
+          'Serveur DNS : Cloudflare joignable\n'
+          '$bypassLine\n'
+          'Système : Windows',
+        );
       case 'block' when arguments[1] == 'add':
         if (line.contains('--template youtube')) {
           blocked.add('youtube.com');
@@ -504,7 +495,11 @@ final class FakeMachine implements E2eHost, RescueHost, WindowsE2eOps {
 
   @override
   Future<List<String>?> archiveEntries(String path) async =>
-      archive && path == archivePath ? const ['state.json', 'logs'] : null;
+      archive && path == archivePath
+      ? faults.contains('archive-leaks-api-key')
+            ? const ['state.json', 'api_key.dpapi']
+            : const ['state.json', 'logs']
+      : null;
 
   @override
   Future<String> diagnostics() async => 'diagnostic du faux';
@@ -532,14 +527,6 @@ final class FakeMachine implements E2eHost, RescueHost, WindowsE2eOps {
     }
     if (degraded) {
       return const DnsProbe(rcode: DnsRcode.servFail, addresses: []);
-    }
-    if (profileDeleted &&
-        name == 'example.org' &&
-        faults.contains('w14-unblocked-during-window')) {
-      return const DnsProbe(
-        rcode: DnsRcode.noError,
-        addresses: ['93.184.215.14'],
-      );
     }
     if (_isBlocked(name)) {
       return const DnsProbe(rcode: DnsRcode.nxDomain, addresses: []);
@@ -622,6 +609,7 @@ final class FakeMachine implements E2eHost, RescueHost, WindowsE2eOps {
   @override
   Future<CommandOutcome> removeChromePolicy() async {
     commands.add('Remove-ItemProperty Chrome');
+    _chromeRemoved = true;
     policyValues['Chrome DnsOverHttpsMode'] = null;
     return _out('');
   }
@@ -866,27 +854,6 @@ final class FakeMachine implements E2eHost, RescueHost, WindowsE2eOps {
   }
 
   @override
-  Future<List<String>> resolveWithSystemDns(String host) async {
-    commands.add('resolve $host');
-    if (faults.contains('resolve-api-fails')) return const [];
-    return resolvedApiAddresses;
-  }
-
-  @override
-  Future<({int statusCode, String body})> deleteNextDnsProfile({
-    required String profileId,
-    required String apiKey,
-    required List<String> apiAddresses,
-  }) async {
-    commands.add('DELETE /profiles/$profileId');
-    if (faults.contains('delete-profile-fails')) {
-      return (statusCode: 500, body: 'erreur serveur');
-    }
-    profileDeleted = true;
-    return (statusCode: 204, body: '');
-  }
-
-  @override
   bool get killSwitchExists => killSwitch;
 
   @override
@@ -960,10 +927,6 @@ final class FakeMachine implements E2eHost, RescueHost, WindowsE2eOps {
       _removeEngine();
       return;
     }
-    if (profileDeleted && running && !faults.contains('no-profile-recreate')) {
-      profileId = 'def456';
-      profileDeleted = false;
-    }
     if (running) _enforce();
   }
 
@@ -1036,7 +999,7 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
     this.isAdmin = true,
     Map<String, String>? env,
   }) : layout = layout ?? MacLayout(dev: true),
-       env = env ?? {'NEXTDNS_API_KEY': fakeMacApiKey, 'SUDO_USER': 'proprio'} {
+       env = env ?? {'SUDO_USER': 'proprio'} {
     jobs = {guardianLabel: null, engineLabel: null};
     files = {
       for (final job in LaunchdJob.values) this.layout.plistPath(job): false,
@@ -1046,7 +1009,6 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
     };
   }
 
-  static const fakeMacApiKey = 'secret-mac-bypass-key-0123456789';
   static const killSwitchPath = '/tmp/verroudns-killswitch';
   static const archivePath =
       '/Library/Application Support/VerrouDNS-dev-archive-20261214';
@@ -1122,14 +1084,10 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
   bool processesKilled = false;
   bool port53Squatted = false;
   bool killedWhileSquatted = false;
-  bool configured = false;
   final Set<String> blocked = {};
   DateTime? lockUntil;
   bool archive = false;
   bool uninstallingFile = false;
-  List<String> resolvedApiAddresses = const ['45.90.28.1', '45.90.30.1'];
-  String profileId = 'abc123';
-  bool profileDeleted = false;
   bool degraded = false;
   DateTime? degradedSince;
   bool stateErasedPending = false;
@@ -1138,10 +1096,9 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
   Duration clockOffset = Duration.zero;
   String zone = 'Europe/Paris';
   bool networkTime = true;
-  bool nextDnsCut = false;
+  bool upstreamsCut = false;
   int testAnchorLoads = 0;
   String testAnchorRules = '';
-  DateTime? nextDnsCutSince;
   bool ytDlpInstalled = true;
   Duration sleepLength = const Duration(seconds: 61);
   List<String> anchors = ['other.tool', 'com.apple'];
@@ -1273,14 +1230,11 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
     _restore();
     jobs.updateAll((key, value) => null);
     archive = true;
-    configured = false;
     blocked.clear();
     lockUntil = null;
     degraded = false;
     degradedSince = null;
     stateErasedPending = false;
-    profileDeleted = false;
-    profileId = 'abc123';
     engineKilled = false;
     processesKilled = false;
   }
@@ -1308,10 +1262,7 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
   bool get companionFilesPresent => true;
 
   @override
-  Future<CommandOutcome> verroudns(
-    List<String> arguments, {
-    bool withApiKey = false,
-  }) async {
+  Future<CommandOutcome> verroudns(List<String> arguments) async {
     commands.add('verroudns ${arguments.join(' ')}');
     final line = arguments.join(' ');
     switch (arguments.first) {
@@ -1327,8 +1278,6 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
         degraded = false;
         degradedSince = null;
         stateErasedPending = false;
-        profileDeleted = false;
-        profileId = 'abc123';
         engineKilled = false;
         processesKilled = false;
         _enforce();
@@ -1337,43 +1286,36 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
         if (!running || engineKilled || processesKilled) {
           return _err(2, 'injoignable');
         }
+        final bypassLine = faults.contains('bypass-list-warning')
+            ? 'Liste anti-contournement : 15458 domaines, '
+                  'du 22/12/2026 14:00:00 — ATTENTION : téléchargement échoué'
+            : faults.contains('bypass-list-small')
+            ? 'Liste anti-contournement : 42 domaines, du 22/12/2026 14:00:00'
+            : faults.contains('bypass-list-missing')
+            ? 'Liste anti-contournement : absente'
+            : 'Liste anti-contournement : 15458 domaines, '
+                  'du 22/12/2026 14:00:00';
         if (degraded) {
           return _out(
             'VerrouDNS 0.0.1 (dev) — mode : DÉGRADÉ '
-            '(état illisible : dernier profil NextDNS, lecture seule)\n'
-            'Profil NextDNS : $profileId\n'
-            'NextDNS (DoH) : joignable\n'
+            '(état et copie perdus : Internet coupé, lecture seule)\n'
+            'Serveur DNS : Cloudflare joignable\n'
+            '$bypassLine\n'
             'Système : macOS',
           );
         }
-        if (configured) {
-          final sysError = pfBypassError == null
-              ? ''
-              : ' — ERREUR : $pfBypassError';
-          final fallback =
-              nextDnsCut &&
-                  !faults.contains('no-fallback') &&
-                  !clock.isBefore(
-                    nextDnsCutSince!.add(const Duration(seconds: 30)),
-                  )
-              ? 'disponible (dans l’application)'
-              : 'non disponible';
-          return _out(
-            'VerrouDNS 0.0.1 (dev) — mode : normal (NextDNS décide)\n'
-            'Profil NextDNS : $profileId\n'
-            'NextDNS (DoH) : '
-            '${nextDnsCut ? 'INJOIGNABLE depuis 14/12/2026' : 'joignable'}\n'
-            'Mode secours : $fallback\n'
-            'Système : macOS$sysError',
-          );
-        }
-        return _out('Mode : configuration');
-      case 'setup':
-        if (!withApiKey || env['NEXTDNS_API_KEY'] != fakeMacApiKey) {
-          return _err(64, 'aucune clé API fournie');
-        }
-        configured = true;
-        return _out('Clé API acceptée et enregistrée par le moteur.');
+        final sysError = pfBypassError == null
+            ? ''
+            : ' — ERREUR : $pfBypassError';
+        final dnsLine = upstreamsCut
+            ? 'Serveur DNS : Cloudflare INJOIGNABLE depuis 14/12/2026'
+            : 'Serveur DNS : Cloudflare joignable';
+        return _out(
+          'VerrouDNS 0.0.1 (dev) — mode : normal\n'
+          '$dnsLine\n'
+          '$bypassLine\n'
+          'Système : macOS$sysError',
+        );
       case 'block' when arguments[1] == 'add':
         if (line.contains('--template youtube')) {
           blocked.add('youtube.com');
@@ -1475,7 +1417,11 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
 
   @override
   Future<List<String>?> archiveEntries(String path) async =>
-      archive && path == archivePath ? const ['state.json', 'logs'] : null;
+      archive && path == archivePath
+      ? faults.contains('archive-leaks-api-key')
+            ? const ['state.json', 'api_key.dpapi']
+            : const ['state.json', 'logs']
+      : null;
 
   @override
   Future<String> diagnostics() async => 'diagnostic du faux Mac (bypass)';
@@ -1509,20 +1455,12 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
     if (degraded) {
       return const DnsProbe(rcode: DnsRcode.servFail, addresses: []);
     }
-    if (profileDeleted &&
-        name == 'example.org' &&
-        faults.contains('m12-unblocked-during-window')) {
-      return const DnsProbe(
-        rcode: DnsRcode.noError,
-        addresses: ['93.184.215.14'],
-      );
-    }
     if (_isBlocked(name) ||
         (MacosBypassScenario.antiBypassNames.contains(name) &&
             !faults.contains('anti-bypass-missing'))) {
       return const DnsProbe(rcode: DnsRcode.nxDomain, addresses: []);
     }
-    if (nextDnsCut && !faults.contains('fail-open')) {
+    if (upstreamsCut && !faults.contains('fail-open')) {
       return const DnsProbe(rcode: DnsRcode.servFail, addresses: []);
     }
     return const DnsProbe(rcode: DnsRcode.noError, addresses: ['1.2.3.4']);
@@ -1530,7 +1468,7 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
 
   @override
   Future<bool> tcpOpens(String address, int port, Duration timeout) async {
-    if (port == 443) return !faults.contains('reference-points-blocked');
+    if (port == 443) return !faults.contains('upstreams-refuse-tcp');
     return !(installed && pfOn && anchor == 'conforme');
   }
 
@@ -1542,6 +1480,7 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
 
   @override
   Future<List<String>> systemLookup(String name) async {
+    if (faults.contains('system-outage')) return const [];
     if (_hostsTouched &&
         name == 'example.org' &&
         faults.contains('hosts-entry-effective')) {
@@ -1639,14 +1578,6 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
         disabled.remove(label);
         jobs[label] = 'running';
       }
-    }
-    if (profileDeleted &&
-        running &&
-        !engineKilled &&
-        !processesKilled &&
-        !faults.contains('no-profile-recreate')) {
-      profileId = 'def456';
-      profileDeleted = false;
     }
     if (running && !engineKilled && !processesKilled) _enforce();
   }
@@ -1826,8 +1757,8 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
     return _out('');
   }
 
-  /// Open files of the engine: more while NextDNS is silent; with the fault
-  /// `descriptor-leak`, never given back.
+  /// Open files of the engine: more while upstream DNS servers are silent;
+  /// with the fault `descriptor-leak`, never given back.
   @override
   Future<({int pid, int count})?> engineOpenFiles() async {
     if (!running || engineKilled || processesKilled) return null;
@@ -1836,7 +1767,7 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
       pid: restarted ? 501 : 500,
       count:
           40 +
-          (nextDnsCut ? 30 : 0) +
+          (upstreamsCut ? 30 : 0) +
           (faults.contains('descriptor-leak') ? 60 * testAnchorLoads : 0),
     );
   }
@@ -1923,10 +1854,6 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
     if (path.endsWith('admin.token')) {
       return files[layout.dataDir] == true ? _fakeAdminToken : null;
     }
-    if (path == layout.dataPaths.bootstrap.path) {
-      return '{"schemaVersion": 1, "hosts": '
-          '{"dns.nextdns.io": ["192.0.2.1"], "api.nextdns.io": ["192.0.2.2"]}}';
-    }
     if (path == layout.jobLog(LaunchdJob.engine)) return engineLog;
     return null;
   }
@@ -1961,27 +1888,6 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
       stateErasedPending = true;
     }
     return _out('1 fichier(s) d’état supprimé(s)');
-  }
-
-  @override
-  Future<List<String>> resolveWithSystemDns(String host) async {
-    commands.add('resolve $host');
-    if (faults.contains('resolve-api-fails')) return const [];
-    return resolvedApiAddresses;
-  }
-
-  @override
-  Future<({int statusCode, String body})> deleteNextDnsProfile({
-    required String profileId,
-    required String apiKey,
-    required List<String> apiAddresses,
-  }) async {
-    commands.add('DELETE /profiles/$profileId');
-    if (faults.contains('delete-profile-fails')) {
-      return (statusCode: 500, body: 'erreur serveur');
-    }
-    profileDeleted = true;
-    return (statusCode: 204, body: '');
   }
 
   // --- MacosExtraOps ---------------------------------------------------------
@@ -2078,18 +1984,16 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
   @override
   Future<CommandOutcome> loadTestAnchor(String rules) async {
     commands.add('pfctl test anchor load');
-    nextDnsCut = true;
+    upstreamsCut = true;
     testAnchorLoads++;
     testAnchorRules = rules;
-    nextDnsCutSince = clock;
     return _out('');
   }
 
   @override
   Future<CommandOutcome> flushTestAnchor() async {
     commands.add('pfctl test anchor flush');
-    nextDnsCut = false;
-    nextDnsCutSince = null;
+    upstreamsCut = false;
     return _out('');
   }
 

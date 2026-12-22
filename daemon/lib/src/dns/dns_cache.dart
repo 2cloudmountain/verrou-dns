@@ -29,9 +29,8 @@ DnsCacheKey cacheKeyOf(DnsQuery query) => (
 /// - Served TTLs are decreased by the time spent in the cache.
 /// - Least recently used entries are evicted beyond [maxEntries].
 ///
-/// The engine must [clear] it whenever what NextDNS blocks may have changed
-/// (block transition, reconciliation), so a cached answer never outlives a
-/// newly active block by more than the time to clear.
+/// The filters are checked before the cache, so a cached answer never
+/// outlives a newly active block.
 final class DnsCache {
   DnsCache({required this._clock, this.maxEntries = 10000});
 

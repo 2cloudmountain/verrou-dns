@@ -149,7 +149,7 @@ Lock _runCountdown(Lock lock, DateTime? trustedNow) {
   if (trustedNow == null) {
     throw RuleViolationException.single(
       ErrorCodes.exitRequiresTrustedTime,
-      'Heure fiable indisponible (NextDNS injoignable ?) : le compte à '
+      'Heure fiable indisponible (Internet coupé ?) : le compte à '
       'rebours ne peut pas démarrer pour l’instant.',
     );
   }

@@ -24,9 +24,14 @@ final class ApiClient {
   Future<EngineStatus> status() async =>
       EngineStatus.fromJson((await _send('GET', 'status'))!);
 
-  Future<EngineStatus> setup(String apiKey) async => EngineStatus.fromJson(
-    (await _send('POST', 'setup', SetupRequest(apiKey).toJson()))!,
-  );
+  /// The « Mon VPN » setting.
+  Future<VpnView> vpn() async => VpnView.fromJson((await _send('GET', 'vpn'))!);
+
+  Future<VpnView> setVpn(SetVpnRequest request) async =>
+      VpnView.fromJson((await _send('PUT', 'vpn', request.toJson()))!);
+
+  Future<VpnView> cancelVpnChange() async =>
+      VpnView.fromJson((await _send('DELETE', 'vpn'))!);
 
   Future<List<BlockTemplate>> templates() async =>
       templateListFromJson((await _send('GET', 'templates'))!);

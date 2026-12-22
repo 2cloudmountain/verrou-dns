@@ -27,12 +27,10 @@ final Uint8List tinyPng = base64Decode(
 EngineStatus engineStatus({
   EngineMode mode = EngineMode.normal,
   String buildMode = kBuildModeLabel,
-  bool nextDnsReachable = true,
-  bool fallbackAvailable = false,
-  DateTime? fallbackActiveUntil,
+  bool dnsReachable = true,
+  BypassListStatus? bypassList,
   DateTime? trustedTime,
   bool hasTrustedTime = true,
-  String? profileId = 'abc123',
   String? systemError,
   int blockCount = 0,
   int activeBlockCount = 0,
@@ -43,16 +41,12 @@ EngineStatus engineStatus({
   mode: mode,
   now: engineNow,
   trustedTime: hasTrustedTime ? trustedTime ?? engineNow : null,
-  profileId: profileId,
-  nextDnsReachable: nextDnsReachable,
-  nextDnsFailingSince: nextDnsReachable
+  dnsServer: 'Cloudflare',
+  bypassList: bypassList,
+  dnsReachable: dnsReachable,
+  dnsFailingSince: dnsReachable
       ? null
       : engineNow.subtract(const Duration(minutes: 6)),
-  lastSyncAt: engineNow,
-  lastSyncError: null,
-  fallbackAvailable: fallbackAvailable,
-  fallbackActiveUntil: fallbackActiveUntil,
-  fallbackUpstream: fallbackActiveUntil == null ? null : 'Quad9',
   systemAdapter: 'DryRun',
   systemError: systemError,
   blockCount: blockCount,
@@ -163,10 +157,11 @@ final class FakeApi implements VerrouApi {
   UpdateBlockRequest? updated;
   LockRequest? locked;
   ExtendLockRequest? extended;
-  String? setupKey;
 
-  /// When set, `setup` waits for it (NextDNS can be slow).
-  Completer<void>? setupGate;
+  /// « Mon VPN »: a change waits when [vpnWaits] is set.
+  String vpnId = 'surfshark';
+  String? pendingVpnId;
+  bool vpnWaits = false;
 
   void _check(String call) {
     calls.add(call);
@@ -181,14 +176,6 @@ final class FakeApi implements VerrouApi {
   Future<EngineStatus> status() async {
     calls.add('status');
     if (statusError case final error?) throw error;
-    return currentStatus;
-  }
-
-  @override
-  Future<EngineStatus> setup(String apiKey) async {
-    _check('setup');
-    setupKey = apiKey;
-    await setupGate?.future;
     return currentStatus;
   }
 
@@ -307,10 +294,42 @@ final class FakeApi implements VerrouApi {
   @override
   Future<void> cancelExit(String id) async => _check('cancelExit $id');
 
+  VpnView get _vpnView => VpnView(
+    current: VpnChoice.of(vpnId),
+    pending: switch (pendingVpnId) {
+      null => null,
+      final id => PendingVpnView(
+        vpn: VpnChoice.of(id),
+        requestedAt: engineNow,
+        readyAt: engineNow.add(const Duration(hours: 24)),
+      ),
+    },
+    choices: [
+      VpnChoice.of(kNoVpnId),
+      for (final vpn in kKnownVpns) VpnChoice.of(vpn.id),
+    ],
+  );
+
   @override
-  Future<ExitStarted> startFallback() async {
-    _check('startFallback');
-    return exitAnswer;
+  Future<VpnView> vpn() async => _vpnView;
+
+  @override
+  Future<VpnView> setVpn(SetVpnRequest request) async {
+    _check('setVpn ${request.vpnId}');
+    if (vpnWaits && request.vpnId != kNoVpnId) {
+      pendingVpnId = request.vpnId;
+    } else {
+      vpnId = request.vpnId;
+      pendingVpnId = null;
+    }
+    return _vpnView;
+  }
+
+  @override
+  Future<VpnView> cancelVpnChange() async {
+    _check('cancelVpnChange');
+    pendingVpnId = null;
+    return _vpnView;
   }
 
   @override

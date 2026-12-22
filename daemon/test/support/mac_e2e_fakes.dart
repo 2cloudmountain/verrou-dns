@@ -14,7 +14,6 @@ final String anchorKey = MacSnapshotKeys.anchor(macLayout);
 const macKillSwitch = '/tmp/verroudns-killswitch';
 const macArchive =
     '/Library/Application Support/VerrouDNS-dev-archive-20261209';
-const macApiKey = 'secret-mac-key-0123456789';
 const dhcpDns = '192.168.64.1';
 
 /// A simulated Mac with the VerrouDNS-dev engine, seen through [E2eHost]
@@ -25,7 +24,7 @@ const dhcpDns = '192.168.64.1';
 /// injects failures.
 final class FakeMac implements E2eHost, RescueHost, MacE2eOps {
   FakeMac({this.isAdmin = true, Map<String, String>? env})
-    : env = env ?? {'NEXTDNS_API_KEY': macApiKey, 'SUDO_USER': 'proprio'};
+    : env = env ?? {'SUDO_USER': 'proprio'};
 
   // --- Configuration of the test ---------------------------------------------
 
@@ -78,7 +77,6 @@ final class FakeMac implements E2eHost, RescueHost, MacE2eOps {
   };
   bool killSwitch = false;
   bool processesKilled = false;
-  bool configured = false;
   final Set<String> blocked = {};
   DateTime? lockUntil;
   bool archive = false;
@@ -138,7 +136,6 @@ final class FakeMac implements E2eHost, RescueHost, MacE2eOps {
     _restore();
     jobs.updateAll((key, value) => null);
     archive = true;
-    configured = false;
     blocked.clear();
     lockUntil = null;
   }
@@ -168,10 +165,7 @@ final class FakeMac implements E2eHost, RescueHost, MacE2eOps {
   bool get companionFilesPresent => true;
 
   @override
-  Future<CommandOutcome> verroudns(
-    List<String> arguments, {
-    bool withApiKey = false,
-  }) async {
+  Future<CommandOutcome> verroudns(List<String> arguments) async {
     commands.add('verroudns ${arguments.join(' ')}');
     final line = arguments.join(' ');
     switch (arguments.first) {
@@ -186,13 +180,22 @@ final class FakeMac implements E2eHost, RescueHost, MacE2eOps {
         _enforce();
         return _out('== 5/5 ==\nInstallé.');
       case 'status':
-        return running ? _out('Moteur prêt') : _err(2, 'injoignable');
-      case 'setup':
-        if (!withApiKey || env['NEXTDNS_API_KEY'] != macApiKey) {
-          return _err(64, 'aucune clé API fournie');
-        }
-        configured = true;
-        return _out('Clé API acceptée et enregistrée par le moteur.');
+        if (!running) return _err(2, 'injoignable');
+        final bypassLine = faults.contains('bypass-list-warning')
+            ? 'Liste anti-contournement : 15458 domaines, '
+                  'du 22/12/2026 14:00:00 — ATTENTION : téléchargement échoué'
+            : faults.contains('bypass-list-small')
+            ? 'Liste anti-contournement : 42 domaines, du 22/12/2026 14:00:00'
+            : faults.contains('bypass-list-missing')
+            ? 'Liste anti-contournement : absente'
+            : 'Liste anti-contournement : 15458 domaines, '
+                  'du 22/12/2026 14:00:00';
+        return _out(
+          'VerrouDNS 0.0.1 (dev) — mode : normal\n'
+          'Serveur DNS : Cloudflare joignable\n'
+          '$bypassLine\n'
+          'Système : macOS',
+        );
       case 'block' when arguments[1] == 'add':
         if (line.contains('--template youtube')) {
           blocked.add('youtube.com');
@@ -272,7 +275,11 @@ final class FakeMac implements E2eHost, RescueHost, MacE2eOps {
 
   @override
   Future<List<String>?> archiveEntries(String path) async =>
-      archive && path == macArchive ? const ['state.json', 'logs'] : null;
+      archive && path == macArchive
+      ? faults.contains('archive-leaks-api-key')
+            ? const ['state.json', 'api_key']
+            : const ['state.json', 'logs']
+      : null;
 
   @override
   Future<String> diagnostics() async => 'diagnostic du faux Mac';
@@ -310,7 +317,9 @@ final class FakeMac implements E2eHost, RescueHost, MacE2eOps {
 
   @override
   Future<List<String>> systemLookup(String name) async =>
-      installed && _isBlocked(name) ? const [] : const ['1.2.3.4'];
+      faults.contains('system-outage') || (installed && _isBlocked(name))
+      ? const []
+      : const ['1.2.3.4'];
 
   @override
   Future<void> flushDnsCache() async => commands.add('flush');

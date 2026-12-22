@@ -65,9 +65,8 @@ void main() {
       await h.engine.createBlock(youtube());
     });
 
-    test('suspended before the freeze: anything goes, the denylist entry '
-        'stays inactive', () async {
-      await h.setUpNextDns();
+    test('suspended before the freeze: anything goes, nothing is '
+        'filtered', () async {
       final view = await h.engine.lockBlock('yt', duringSlots());
       expect(view.lockInForce, isFalse);
       expect(view.lockPhaseChangeAt, monday(10, 3));
@@ -78,14 +77,12 @@ void main() {
         'yt',
         UpdateBlockRequest(removeDomains: const ['googlevideo.com']),
       );
-      await h.engine.reconcile();
-      expect(h.gateway.syncs.last, {'youtube.com': false});
+      expect(h.dns.filter, isNull);
       expect(h.engine.status().lockedBlockCount, 0);
     });
 
     test('in force from the freeze, the time range blocks, then the lock '
         'ends', () async {
-      await h.setUpNextDns();
       await h.engine.lockBlock('yt', duringSlots());
 
       await at(10, 3);
@@ -104,19 +101,10 @@ void main() {
       expect(h.events.whereType<StateChanged>(), isNotEmpty);
 
       await at(10, 5);
-      await h.engine.reconcile();
-      expect(h.gateway.syncs.last, {
-        'googlevideo.com': true,
-        'youtube.com': true,
-      });
       expect(h.dns.filter, containsAll(['youtube.com', 'googlevideo.com']));
 
       await at(10, 8);
-      await h.engine.reconcile();
-      expect(h.gateway.syncs.last, {
-        'googlevideo.com': false,
-        'youtube.com': false,
-      });
+      expect(h.dns.filter, isNull);
       expect(h.engine.blockView('yt').lockInForce, isFalse);
 
       await at(10, 10);

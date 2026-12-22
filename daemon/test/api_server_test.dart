@@ -146,7 +146,7 @@ void main() {
       final (_, templates) = await call('GET', '/v1/templates');
 
       expect(status, HttpStatus.ok);
-      expect(EngineStatus.fromJson(body!).mode, EngineMode.notConfigured);
+      expect(EngineStatus.fromJson(body!).mode, EngineMode.normal);
       expect(templateListFromJson(templates!).single.id, 'youtube');
     });
 
@@ -263,22 +263,17 @@ void main() {
       },
     );
 
-    test('setup: refused key is 409, valid key is 200', () async {
-      final (refused, error) = await call(
-        'POST',
-        '/v1/setup',
-        body: const SetupRequest('bad').toJson(),
-      );
-      final (ok, status) = await call(
-        'POST',
-        '/v1/setup',
-        body: const SetupRequest('good-key').toJson(),
-      );
+    test('setup and fallback of the older clients answer 410', () async {
+      for (final path in ['/v1/setup', '/v1/fallback']) {
+        final (status, body) = await call(
+          'POST',
+          path,
+          body: const {'apiKey': 'old-key'},
+        );
 
-      expect(refused, HttpStatus.conflict);
-      expect(errorCode(error), ErrorCodes.setupInvalidApiKey);
-      expect(ok, HttpStatus.ok);
-      expect(EngineStatus.fromJson(status!).profileId, 'prof1');
+        expect(status, HttpStatus.gone);
+        expect(errorCode(body), ErrorCodes.featureRemoved);
+      }
     });
 
     const admin = {kAdminTokenHeader: adminToken};
@@ -400,13 +395,6 @@ void main() {
       expect(view.pending, isNull);
       expect(view.current.id, 'mullvad');
     });
-
-    test('fallback is refused while NextDNS answers', () async {
-      final (status, body) = await call('POST', '/v1/fallback');
-
-      expect(status, HttpStatus.conflict);
-      expect(errorCode(body), ErrorCodes.fallbackNotAvailable);
-    });
   });
 
   /// Retries [check] until it holds (the server sees closed connections a
@@ -460,12 +448,13 @@ void main() {
       final otherEvents = StreamIterator(other);
       expect(await otherEvents.moveNext(), isTrue, reason: 'first state');
 
-      h.gateway.crash = StateError('boom');
+      h.monotonic.crash = StateError('boom');
       final (status, body) = await call(
         'POST',
-        '/v1/setup',
-        body: const SetupRequest('good-key').toJson(),
+        '/v1/blocks',
+        body: CreateBlockRequest(name: 'x', domains: const ['x.com']).toJson(),
       );
+      h.monotonic.crash = null;
 
       expect(status, HttpStatus.internalServerError);
       expect(errorCode(body), ErrorCodes.internalError);

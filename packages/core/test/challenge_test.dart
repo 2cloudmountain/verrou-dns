@@ -259,24 +259,5 @@ void main() {
       expect(s.paste, throwsStateError);
       expect(s.submit, throwsStateError);
     });
-
-    test('the fallback challenge has 500 characters, 20 in dev builds', () {
-      final s = session(length: ExitPolicyDefaults.fallbackChallengeLength);
-      expect(s.target.length, kVerrouDev ? 20 : 500);
-    });
-
-    test('the fallback mode is available after 5 min and lasts 30 min, '
-        '30 s and 5 min in dev builds', () {
-      expect(FallbackDelays.releaseAvailableAfter, const Duration(minutes: 5));
-      expect(FallbackDelays.releaseDuration, const Duration(minutes: 30));
-      expect(
-        FallbackDelays.availableAfter,
-        kVerrouDev ? const Duration(seconds: 30) : const Duration(minutes: 5),
-      );
-      expect(
-        FallbackDelays.duration,
-        kVerrouDev ? const Duration(minutes: 5) : const Duration(minutes: 30),
-      );
-    });
   });
 }

@@ -301,9 +301,6 @@ class _Passed extends StatelessWidget {
             '$endText. '
             'Le blocage continue pendant ce temps ; le verrou sera levé à la '
             'fin, sauf si vous annulez.',
-      ChallengeResult.fallbackActivated =>
-        'Défi réussi : le mode secours est actif pendant '
-            '${formatDuration(FallbackDelays.duration)}.',
     };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,

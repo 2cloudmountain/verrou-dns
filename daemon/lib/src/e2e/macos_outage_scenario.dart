@@ -1,13 +1,12 @@
 import 'dart:io';
 
 import 'package:verroudns_daemon/src/dns/dns_message.dart';
-import 'package:verroudns_daemon/src/dns/doh_endpoint.dart';
 import 'package:verroudns_daemon/src/e2e/dns_probe.dart';
 import 'package:verroudns_daemon/src/e2e/e2e_host.dart';
 import 'package:verroudns_daemon/src/e2e/macos_bypass_scenario.dart';
 import 'package:verroudns_daemon/src/e2e/macos_scenario.dart';
 import 'package:verroudns_daemon/src/e2e/runner.dart';
-import 'package:verroudns_daemon/src/storage/bootstrap_store.dart';
+import 'package:verroudns_daemon/src/e2e/scenario.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_layout.dart';
 import 'package:verroudns_daemon/src/system/open_file_limit.dart';
 
@@ -16,9 +15,10 @@ List<Phase> macosOutagePhases(MacosE2eOps ops, [MacLayout? layout]) =>
     MacosOutageScenario(ops, layout ?? MacLayout(dev: true)).phases();
 
 /// The outage of 2026-12-21 (decisions 022 and 023) on the installed engine:
-/// NextDNS accepts TCP and never answers, while applications keep asking.
-/// The engine then leaked a socket per attempt until it had no descriptor
-/// left, and every application lost DNS for hours.
+/// both DNS servers (Cloudflare and Google) accept TCP and never answer,
+/// while applications keep asking. The engine then leaked a socket per
+/// attempt until it had no descriptor left, and every application lost DNS
+/// for hours.
 ///
 /// Each outage must leave the engine as it was: same process, its open files
 /// back to their number, DNS back within seconds. Whatever leaks, known or
@@ -39,7 +39,8 @@ final class MacosOutageScenario {
   /// Questions asked at the same time, each for another name (no cache).
   static const queriesPerWave = 100;
 
-  /// Longer than the engine's own DoH timeout (5 s): every query ends.
+  /// Longer than both upstream DoH timeouts together (2 × 2.5 s): every query
+  /// ends.
   static const queryTimeout = Duration(seconds: 8);
   static const muteTime = Duration(minutes: 1);
   static const recoveryTime = Duration(seconds: 20);
@@ -57,8 +58,8 @@ final class MacosOutageScenario {
   List<Phase> phases() => [
     Phase('A', 'Préparation (rien n’est modifié)', _base.preparation),
     Phase('B', 'Installation', _base.installation),
-    Phase('C', 'Configuration NextDNS et blocage', _base.blocking),
-    Phase('R', 'NextDNS muet, $outages fois de suite', _outages),
+    Phase('C', 'Blocage', _base.blocking),
+    Phase('R', 'Serveurs DNS muets, $outages fois de suite', _outages),
     Phase('F1', 'Désinstallation', _base.uninstall),
   ];
 
@@ -77,14 +78,8 @@ final class MacosOutageScenario {
       log.contains('Fichiers ouverts autorisés : $kOpenFileLimit'),
       'Moteur : $kOpenFileLimit fichiers ouverts autorisés',
     );
-    // Every address the engine may use, for DNS and for the API.
-    final known = BootstrapStore.parse(
-      await ops.readTextFile(layout.dataPaths.bootstrap.path) ?? '',
-    );
-    final addresses = {
-      for (final list in known.values) ...list,
-      ...DohEndpoint.nextDnsAnycastIps,
-    };
+    // Every address of both upstream DNS servers (Cloudflare and Google).
+    final addresses = upstreamDohAddresses().toSet();
 
     await _wave(ctx);
     final before = await ops.engineOpenFiles();
@@ -101,10 +96,11 @@ final class MacosOutageScenario {
       'Aucun « Too many open files » dans le journal du moteur',
     );
     final status = await ctx.cli(['status']);
+    final reachable = status.ok && isDnsServerReachable(status.stdout);
     ctx.check(
-      status.ok && status.stdout.contains('NextDNS (DoH) : joignable'),
-      'NextDNS joignable à la fin',
-      detail: status.ok ? null : status.tail(8),
+      reachable,
+      'Serveurs DNS joignables à la fin',
+      detail: reachable ? null : status.tail(8),
     );
     await _bypass.basicControl(ctx, 'après les coupures');
   }
@@ -118,39 +114,48 @@ final class MacosOutageScenario {
     var peak = 0;
     try {
       final loaded = ctx.keep(
-        'pfctl : NextDNS muet ($tag)',
+        'pfctl : serveurs DNS muets ($tag)',
         await ops.loadTestAnchor(muteRules(addresses)),
       );
       ctx.check(
         loaded.ok,
-        'NextDNS rendu muet ($tag)',
+        'Serveurs DNS rendus muets ($tag)',
         detail: loaded.ok ? null : loaded.tail(2),
       );
       final mute = await ctx.waitUntil(
         muteTime,
         () async => !_answered(await _ask(ctx)),
       );
-      ctx.check(mute, 'Nom inconnu en échec : NextDNS ne répond plus ($tag)');
+      ctx.check(
+        mute,
+        'Nom inconnu en échec : les serveurs DNS ne répondent plus ($tag)',
+      );
       // Accepting and silent is what leaked; refusing would prove nothing.
       var accepts = false;
       for (final ip in addresses.where(_isIpv4)) {
         accepts = await ctx.host.tcpOpens(ip, 443, const Duration(seconds: 3));
         if (accepts) break;
       }
-      ctx.check(accepts, 'NextDNS accepte toujours les connexions ($tag)');
+      ctx.check(
+        accepts,
+        'Les serveurs DNS acceptent toujours les connexions ($tag)',
+      );
 
       for (var wave = 0; wave < wavesPerOutage; wave++) {
         final answered = await _wave(ctx);
         ctx.check(
           answered == 0,
-          '$queriesPerWave requêtes sans réponse de NextDNS ($tag)',
+          '$queriesPerWave requêtes sans réponse des serveurs DNS ($tag)',
           detail: answered == 0 ? null : '$answered réponse(s)',
         );
         final now = await ops.engineOpenFiles();
         if (now != null && now.count > peak) peak = now.count;
       }
     } finally {
-      ctx.keep('pfctl : NextDNS rétabli ($tag)', await ops.flushTestAnchor());
+      ctx.keep(
+        'pfctl : serveurs DNS rétablis ($tag)',
+        await ops.flushTestAnchor(),
+      );
     }
 
     final restored = ctx.host.now();
@@ -184,7 +189,8 @@ final class MacosOutageScenario {
       );
   }
 
-  /// [queriesPerWave] questions at once; how many got NextDNS's answer.
+  /// [queriesPerWave] questions at once; how many got an answer from the
+  /// upstream DNS servers.
   Future<int> _wave(PhaseContext ctx) async {
     final answers = await Future.wait([
       for (var i = 0; i < queriesPerWave; i++) _ask(ctx, queryTimeout),

@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:test/test.dart';
+import 'package:verroudns_daemon/src/dns/doh_endpoint.dart';
 import 'package:verroudns_daemon/src/e2e/e2e_cli.dart';
 import 'package:verroudns_daemon/src/e2e/macos_outage_scenario.dart';
 import 'package:verroudns_daemon/src/e2e/runner.dart';
@@ -32,11 +33,12 @@ void main() {
 
   String report() => File('${dir.path}/rapport.md').readAsStringSync();
 
-  /// Stopped at [check], with NextDNS given back and the Mac restored.
+  /// Stopped at [check], with the DNS servers given back and the Mac
+  /// restored.
   Future<void> expectStoppedAt(String check) async {
     expect(await run(), E2eExit.failedRestored);
     expect(console, contains(allOf(contains('ÉCHEC'), contains(check))));
-    expect(mac.nextDnsCut, isFalse);
+    expect(mac.upstreamsCut, isFalse);
     expect(mac.installed, isFalse);
   }
 
@@ -44,17 +46,20 @@ void main() {
       'row', () async {
     expect(await run(), E2eExit.ok, reason: console.join('\n'));
     expect(mac.testAnchorLoads, MacosOutageScenario.outages);
-    expect(mac.nextDnsCut, isFalse);
+    expect(mac.upstreamsCut, isFalse);
     expect(mac.installed, isFalse);
     expect(report(), contains('40 avant, 70 au plus fort, 40 après'));
   });
 
-  test('only the addresses of NextDNS are silenced: known ones (DNS and API) '
-      'and built-in ones', () async {
+  test('only the addresses of Cloudflare and Google are silenced', () async {
     await run();
+    final expected = [
+      ...DohEndpoint.cloudflare().bootstrapIps,
+      ...DohEndpoint.google().bootstrapIps,
+    ].join(' ');
     expect(
       mac.testAnchorRules,
-      startsWith('table <verrou_muet> const { 192.0.2.1 192.0.2.2 45.90.28.0 '),
+      startsWith('table <verrou_muet> const { $expected }'),
     );
     for (final rule in mac.testAnchorRules.trim().split('\n').skip(1)) {
       expect(rule, contains('from <verrou_muet> port 443'));
@@ -79,9 +84,9 @@ void main() {
     await expectStoppedAt('4096 fichiers ouverts autorisés');
   });
 
-  test('NextDNS refusing connections would prove nothing: stops', () async {
-    mac.faults.add('reference-points-blocked');
-    await expectStoppedAt('NextDNS accepte toujours les connexions');
+  test('DNS servers refusing connections would prove nothing: stops', () async {
+    mac.faults.add('upstreams-refuse-tcp');
+    await expectStoppedAt('Les serveurs DNS acceptent toujours les connexions');
   });
 
   test('coupure is in the macOS usage text and refused on Windows', () async {

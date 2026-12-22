@@ -106,10 +106,6 @@ final class ApiServer {
         _statusFor(e.codes.first),
         ApiError.fromViolations(e.violations).toJson(),
       );
-    } on EngineUnavailableException catch (e) {
-      await _reply(request.response, HttpStatus.serviceUnavailable, {
-        ...e.error.toJson(),
-      });
     } on FormatException catch (e) {
       await _reply(
         request.response,
@@ -201,14 +197,17 @@ final class ApiServer {
       case ['templates']:
         _allow(method, ['GET']);
         return (HttpStatus.ok, templateListToJson(engine.templates));
-      case ['setup']:
+      case ['setup'] || ['fallback']:
+        // Asked by the clients older than the local filtering.
         _allow(method, ['POST']);
-        final body = SetupRequest.fromJson(await _body(request));
-        await engine.setup(body.apiKey);
-        return (HttpStatus.ok, engine.status().toJson());
-      case ['fallback']:
-        _allow(method, ['POST']);
-        return (HttpStatus.ok, (await engine.startFallback()).toJson());
+        throw _HttpError(
+          HttpStatus.gone,
+          ApiError(
+            ErrorCodes.featureRemoved,
+            'VerrouDNS n’utilise plus NextDNS : ni clé API ni mode secours. '
+            'Mettez l’application à jour.',
+          ),
+        );
       case ['vpn']:
         // The rules of `core` decide: no admin token, like the blocks.
         _allow(method, ['GET', 'PUT', 'DELETE']);
@@ -394,8 +393,6 @@ final class ApiServer {
       ];
     } on RuleViolationException catch (e) {
       return [ErrorEvent(ApiError.fromViolations(e.violations))];
-    } on EngineUnavailableException catch (e) {
-      return [ErrorEvent(e.error)];
     } on Object catch (e, stack) {
       _log('WebSocket : erreur inattendue sur un message : $e\n$stack');
       return [

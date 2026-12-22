@@ -50,42 +50,4 @@ void main() {
       expect(filter.blocks('www.icloud.com'), isFalse);
     });
   });
-
-  group('DohEndpoint', () {
-    test('NextDNS URL is /<profile>/<device>, known IPs first', () {
-      final endpoint = DohEndpoint.nextDns(
-        profileId: 'abc123',
-        deviceName: 'PC de Test',
-        knownIps: ['178.255.153.47', '45.90.28.0'],
-      );
-      expect(
-        endpoint.url.toString(),
-        'https://dns.nextdns.io/abc123/PC-de-Test',
-      );
-      expect(endpoint.bootstrapIps, [
-        '178.255.153.47',
-        '45.90.28.0',
-        '45.90.30.0',
-        '2a07:a8c0::',
-        '2a07:a8c1::',
-      ]);
-    });
-
-    test('rejects a profile id that could change the URL path', () {
-      for (final id in ['', 'abc/123', '../x', 'ABC123', 'a?b']) {
-        expect(
-          () => DohEndpoint.nextDns(profileId: id, deviceName: 'pc'),
-          throwsArgumentError,
-          reason: id,
-        );
-      }
-    });
-
-    test('device name keeps only letters, digits and hyphens', () {
-      expect(nextDnsDeviceName('MacBook-Pro.local'), 'MacBook-Pro-local');
-      expect(nextDnsDeviceName('PC  de_Léa'), 'PC-de-L-a');
-      expect(nextDnsDeviceName('---'), 'VerrouDNS');
-      expect(nextDnsDeviceName('a' * 80), hasLength(63));
-    });
-  });
 }

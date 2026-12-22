@@ -31,26 +31,15 @@ const Set<int> kSupportedApiVersions = {1};
 
 /// How the engine filters right now (PLAN §3.6, decision 006).
 enum EngineMode {
-  /// No NextDNS API key yet: the local DNS filters active blocks itself.
-  notConfigured,
-
-  /// NextDNS answers; the local DNS filters the active blocks too.
+  /// The local DNS filters the active blocks and forwards the rest.
   normal,
 
-  /// The NextDNS API refuses access (401/403 for 10 min at least): the local
-  /// DNS filters active locked blocks and still forwards to NextDNS.
-  apiAccessLost,
-
-  /// Fallback mode: fallback DoH, the local DNS filters all active blocks.
-  fallback,
-
-  /// The state file and its backups are unreadable (decision 009 §7): the
-  /// local DNS forwards to the last known NextDNS profile, whose denylist
-  /// stays frozen; no reconciliation, the API is read-only.
+  /// The state and its copy are unreadable (decision 024, D8): nothing
+  /// resolves and the API is read-only.
   degraded,
 
-  /// Sent by a newer engine and unknown to this client. Never sent by the
-  /// engine itself: an older app must still read the status.
+  /// Sent by another version of the engine and unknown to this client. Never
+  /// sent by the engine itself: an older app must still read the status.
   unknown;
 
   static EngineMode fromJson(String name) =>
@@ -59,8 +48,8 @@ enum EngineMode {
 
 /// `GET /v1/status`, also sent with `state.changed` events.
 ///
-/// Instants derived from the monotonic clock (failure start, fallback end)
-/// are approximations on [now], for display.
+/// Instants derived from the monotonic clock (failure start) are
+/// approximations on [now], for display.
 @immutable
 final class EngineStatus {
   const EngineStatus({
@@ -69,14 +58,8 @@ final class EngineStatus {
     required this.mode,
     required this.now,
     required this.trustedTime,
-    required this.profileId,
-    required this.nextDnsReachable,
-    required this.nextDnsFailingSince,
-    required this.lastSyncAt,
-    required this.lastSyncError,
-    required this.fallbackAvailable,
-    required this.fallbackActiveUntil,
-    required this.fallbackUpstream,
+    required this.dnsReachable,
+    required this.dnsFailingSince,
     required this.systemAdapter,
     required this.systemError,
     required this.blockCount,
@@ -88,6 +71,7 @@ final class EngineStatus {
     this.apiVersion = kApiVersion,
     this.pendingUpdate,
     this.bypassList,
+    this.dnsServer,
   });
 
   factory EngineStatus.fromJson(JsonMap json) => EngineStatus(
@@ -96,14 +80,9 @@ final class EngineStatus {
     mode: EngineMode.fromJson(readField<String>(json, 'mode')),
     now: readInstant(json, 'now'),
     trustedTime: readOptionalInstant(json, 'trustedTime'),
-    profileId: readField<String?>(json, 'profileId'),
-    nextDnsReachable: readField<bool>(json, 'nextDnsReachable'),
-    nextDnsFailingSince: readOptionalInstant(json, 'nextDnsFailingSince'),
-    lastSyncAt: readOptionalInstant(json, 'lastSyncAt'),
-    lastSyncError: readField<String?>(json, 'lastSyncError'),
-    fallbackAvailable: readField<bool>(json, 'fallbackAvailable'),
-    fallbackActiveUntil: readOptionalInstant(json, 'fallbackActiveUntil'),
-    fallbackUpstream: readField<String?>(json, 'fallbackUpstream'),
+    // Names of the contract, older than the local filtering (decision 024).
+    dnsReachable: readField<bool>(json, 'nextDnsReachable'),
+    dnsFailingSince: readOptionalInstant(json, 'nextDnsFailingSince'),
     systemAdapter: readField<String>(json, 'systemAdapter'),
     systemError: readField<String?>(json, 'systemError'),
     blockCount: readField<int>(json, 'blockCount'),
@@ -126,6 +105,7 @@ final class EngineStatus {
         asJsonMap(value, 'bypassList'),
       ),
     },
+    dnsServer: readField<String?>(json, 'dnsServer'),
   );
 
   final String version;
@@ -140,28 +120,11 @@ final class EngineStatus {
   /// Trusted time, `null` when none was received since the engine started.
   final DateTime? trustedTime;
 
-  /// Dedicated NextDNS profile, `null` before setup.
-  final String? profileId;
+  /// Whether the last exchange with the DNS servers succeeded.
+  final bool dnsReachable;
 
-  /// Whether the last NextDNS DoH exchange succeeded.
-  final bool nextDnsReachable;
-
-  /// Start of the current NextDNS DoH failure, `null` when reachable.
-  final DateTime? nextDnsFailingSince;
-
-  final DateTime? lastSyncAt;
-
-  /// Last reconciliation error (French), `null` after a success.
-  final String? lastSyncError;
-
-  /// Whether `POST /v1/fallback` may start the fallback challenge.
-  final bool fallbackAvailable;
-
-  /// End of the fallback mode, when active.
-  final DateTime? fallbackActiveUntil;
-
-  /// Fallback DoH in use, when active.
-  final String? fallbackUpstream;
+  /// Since when no DNS server answers, `null` when one does.
+  final DateTime? dnsFailingSince;
 
   /// System adapter in use (`DryRun` in M4).
   final String systemAdapter;
@@ -192,20 +155,26 @@ final class EngineStatus {
   /// The downloaded anti-bypass list, `null` from an engine without one.
   final BypassListStatus? bypassList;
 
+  /// DNS server in use (`Cloudflare`, `Google`), `null` when nothing is
+  /// forwarded (degraded mode) or from an older engine.
+  final String? dnsServer;
+
   JsonMap toJson() => {
     'version': version,
     'buildMode': buildMode,
     'mode': mode.name,
     'now': writeInstant(now),
     'trustedTime': _instantOrNull(trustedTime),
-    'profileId': profileId,
-    'nextDnsReachable': nextDnsReachable,
-    'nextDnsFailingSince': _instantOrNull(nextDnsFailingSince),
-    'lastSyncAt': _instantOrNull(lastSyncAt),
-    'lastSyncError': lastSyncError,
-    'fallbackAvailable': fallbackAvailable,
-    'fallbackActiveUntil': _instantOrNull(fallbackActiveUntil),
-    'fallbackUpstream': fallbackUpstream,
+    'nextDnsReachable': dnsReachable,
+    'nextDnsFailingSince': _instantOrNull(dnsFailingSince),
+    // Kept with a constant value: within one [kApiVersion] no field is
+    // removed, and the clients older than the local filtering need them.
+    'profileId': null,
+    'lastSyncAt': null,
+    'lastSyncError': null,
+    'fallbackAvailable': false,
+    'fallbackActiveUntil': null,
+    'fallbackUpstream': null,
     'systemAdapter': systemAdapter,
     'systemError': systemError,
     'blockCount': blockCount,
@@ -217,6 +186,7 @@ final class EngineStatus {
     'apiVersion': apiVersion,
     'pendingUpdate': pendingUpdate?.toJson(),
     'bypassList': bypassList?.toJson(),
+    'dnsServer': dnsServer,
   };
 }
 
@@ -727,22 +697,6 @@ final class ExitRequest {
       'ExitRequest(password: ${password == null ? 'none' : '<hidden>'})';
 }
 
-/// `POST /v1/setup`. The key is never printed.
-@immutable
-final class SetupRequest {
-  const SetupRequest(this.apiKey);
-
-  factory SetupRequest.fromJson(JsonMap json) =>
-      SetupRequest(readField<String>(json, 'apiKey'));
-
-  final String apiKey;
-
-  JsonMap toJson() => {'apiKey': apiKey};
-
-  @override
-  String toString() => 'SetupRequest(<hidden>)';
-}
-
 /// `POST /v1/uninstall` (decision 009 §6). [force] exists in development
 /// builds only.
 @immutable
@@ -805,7 +759,7 @@ final class ChallengeImage {
   };
 }
 
-/// Answer of `POST /v1/blocks/{id}/exit` and `POST /v1/fallback`.
+/// Answer of `POST /v1/blocks/{id}/exit`.
 @immutable
 sealed class ExitStarted {
   const ExitStarted();

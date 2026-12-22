@@ -2,7 +2,7 @@ import 'dart:ffi';
 
 // Small shared helpers for the Windows FFI code (decision 009 §3): native
 // memory from `LocalAlloc`, UTF-16 strings, errors. Plain `dart:ffi`, no
-// added dependency (same choice as `dpapi.dart`).
+// added dependency.
 
 /// A Windows API call failed; [code] is the Win32 error code.
 final class Win32Exception implements Exception {

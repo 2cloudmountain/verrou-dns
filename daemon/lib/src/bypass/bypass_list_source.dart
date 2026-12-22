@@ -2,11 +2,12 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:verroudns_core/verroudns_core.dart';
+import 'package:verroudns_daemon/src/bypass/bypass_list_store.dart';
 import 'package:verroudns_daemon/src/dns/doh_upstream.dart';
 import 'package:verroudns_daemon/src/dns/upstream.dart';
 import 'package:verroudns_daemon/src/net/bootstrap_connector.dart';
 import 'package:verroudns_daemon/src/net/io_http_transport.dart';
-import 'package:verroudns_daemon/src/storage/bootstrap_store.dart';
+import 'package:verroudns_daemon/src/storage/engine_config.dart';
 
 /// HaGeZi « Encrypted DNS/VPN/Tor/Proxy Bypass », one domain per line,
 /// subdomains left out (GPL-3.0: downloaded, never embedded).
@@ -25,6 +26,37 @@ abstract interface class BypassListSource {
 
   /// Aborts a download in progress; no other one may start.
   void close();
+}
+
+/// Whether [ip], found by resolving a host, may be used to reach it: a
+/// blocked name can resolve to `0.0.0.0` or to a local block page.
+bool isUsableAddress(String ip) {
+  final address = InternetAddress.tryParse(ip);
+  if (address == null) return false;
+  final unspecified = address.rawAddress.every((byte) => byte == 0);
+  return !unspecified &&
+      !address.isLoopback &&
+      !address.isLinkLocal &&
+      !address.isMulticast;
+}
+
+/// Downloads and checks the list for `install` (decision 024, D12), before
+/// anything is changed on the system. Throws when it cannot be used.
+Future<BypassList> downloadBypassListForInstall() async {
+  final source = HttpBypassListSource(
+    resolvers: [
+      for (final server in EngineConfig.defaults().dnsServers)
+        DohUpstream(server),
+    ],
+  );
+  try {
+    return BypassList(
+      domains: acceptBypassList(await source.fetch(), previousCount: null),
+      updatedAt: DateTime.now(),
+    );
+  } finally {
+    source.close();
+  }
 }
 
 /// The list could not be downloaded.
@@ -47,7 +79,7 @@ final class HttpBypassListSource implements BypassListSource {
     Uri? url,
     this.timeout = const Duration(seconds: 60),
     this.securityContext,
-    this.usableAddress = isUsableBootstrapAddress,
+    this.usableAddress = isUsableAddress,
   }) : resolvers = List.unmodifiable(resolvers),
        url = url ?? kBypassListUrl;
 

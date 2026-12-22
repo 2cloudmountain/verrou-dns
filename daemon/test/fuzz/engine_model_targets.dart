@@ -940,8 +940,6 @@ final class _Model {
             fuzzFail('countdown end ${event.countdownEndsAt}');
           }
           model.countdownEndsAt = event.countdownEndsAt;
-        case ChallengeResult.fallbackActivated:
-          fuzzFail('fallback activated by an exit challenge');
       }
     } else if (event is ChallengeResetEvent) {
       if (right) fuzzFail('right text refused: ${event.reason}');
@@ -1210,7 +1208,6 @@ final class TestFailureWithLog implements Exception {
 }
 
 Future<void> _engineDegraded(Random r) async {
-  // The state the degraded engine runs on: the last known profile only.
   final h = await EngineHarness.create(
     degraded: true,
     trustedTime: r.nextBool(),
@@ -1226,7 +1223,7 @@ Future<void> _engineDegraded(Random r) async {
     }
     for (var i = 0, n = r.range(5, 30); i < n; i++) {
       final id = r.pick(_Model.ids);
-      final Future<Object?> Function() action = switch (r.nextInt(10)) {
+      final Future<Object?> Function() action = switch (r.nextInt(8)) {
         0 => () => h.engine.createBlock(
           CreateBlockRequest(id: id, name: 'X', domains: const ['x.com']),
         ),
@@ -1240,12 +1237,10 @@ Future<void> _engineDegraded(Random r) async {
           ),
         ),
         4 => () => h.engine.startExit(id),
-        5 => () => h.engine.startFallback(),
-        6 => () => h.engine.setup(h.gateway.validKey),
-        7 => () => h.engine.setVpn(
+        5 => () => h.engine.setVpn(
           SetVpnRequest(r.pick(_VpnModel.allValidList)),
         ),
-        8 => () => h.engine.cancelVpnChange(),
+        6 => () => h.engine.cancelVpnChange(),
         _ => () => h.engine.cancelExit(id),
       };
       try {
@@ -1253,8 +1248,7 @@ Future<void> _engineDegraded(Random r) async {
         fuzzFail('a change was accepted in the degraded mode');
       } on RuleViolationException catch (e) {
         log.add('refused ${e.codes}');
-        if (!e.codes.contains(ErrorCodes.stateUnreadable) &&
-            !e.codes.contains(ErrorCodes.fallbackNotAvailable)) {
+        if (!e.codes.contains(ErrorCodes.stateUnreadable)) {
           fuzzFail('unexpected refusal ${e.codes}');
         }
       }

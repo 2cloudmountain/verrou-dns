@@ -63,8 +63,7 @@ final class EngineState {
 
   /// NextDNS profile ids are short lowercase alphanumeric strings. Anything
   /// else in the state file is a corruption: refused here, so the engine
-  /// falls back to a backup or the degraded mode instead of failing when it
-  /// builds the DoH address.
+  /// falls back to a backup or the degraded mode.
   static bool isValidProfileId(String id) => _profileId.hasMatch(id);
 
   static final _profileId = RegExp(r'^[a-z0-9]{1,32}$');
@@ -82,7 +81,9 @@ final class EngineState {
   /// Last trusted time seen (see `TrustedClock.lastKnownTrustedTime`).
   final DateTime? lastKnownTrustedTime;
 
-  /// Id of the dedicated NextDNS profile, `null` before the first setup.
+  /// Id of the profile used by the versions with NextDNS. Not used any more:
+  /// only kept until the update that removed NextDNS is confirmed, so that
+  /// the previous version can take over (decision 024, D9).
   final String? nextDnsProfileId;
 
   /// The VPN allowed (« Mon VPN »): an id of [kKnownVpns] or [kNoVpnId]. An
@@ -102,14 +103,14 @@ final class EngineState {
   EngineState copyWith({
     Iterable<Block>? blocks,
     DateTime? lastKnownTrustedTime,
-    String? nextDnsProfileId,
     String? vpnId,
     VpnChange? vpnChange,
     bool clearVpnChange = false,
+    bool clearNextDnsProfile = false,
   }) => EngineState(
     blocks: blocks ?? this.blocks,
     lastKnownTrustedTime: lastKnownTrustedTime ?? this.lastKnownTrustedTime,
-    nextDnsProfileId: nextDnsProfileId ?? this.nextDnsProfileId,
+    nextDnsProfileId: clearNextDnsProfile ? null : nextDnsProfileId,
     vpnId: vpnId ?? this.vpnId,
     vpnChange: clearVpnChange ? null : vpnChange ?? this.vpnChange,
   );

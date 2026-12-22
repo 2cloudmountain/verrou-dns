@@ -35,11 +35,6 @@ void main() {
 
   String report() => File('${dir.path}/rapport.md').readAsStringSync();
 
-  String allFiles() => [
-    for (final f in dir.listSync(recursive: true).whereType<File>())
-      f.readAsStringSync(),
-  ].join('\n');
-
   group('a machine that behaves', () {
     test('passes every phase and ends as it started', () async {
       final code = await runner().run();
@@ -115,13 +110,6 @@ void main() {
       expect(uninstalls, hasLength(greaterThanOrEqualTo(2)));
       expect(report(), contains('uninstall réussi'));
     });
-
-    test('never writes the API key in the report or the evidence', () async {
-      await runner().run();
-
-      expect(allFiles(), isNot(contains(fakeApiKey)));
-      expect(machine.commands.where((c) => c.contains(fakeApiKey)), isEmpty);
-    });
   });
 
   group('refusals before any change', () {
@@ -138,13 +126,6 @@ void main() {
 
     test('a final binary is refused', () async {
       machine.binaryVersion = 'verroudns 0.0.1 (final)';
-
-      expect(await runner().run(), E2eExit.refused);
-      expect(machine.commands, isEmpty);
-    });
-
-    test('a missing API key is refused', () async {
-      machine.env.clear();
 
       expect(await runner().run(), E2eExit.refused);
       expect(machine.commands, isEmpty);
@@ -180,7 +161,10 @@ void main() {
       final code = await runner().run();
 
       expect(code, E2eExit.failedRestored);
-      expect(machine.commands, isNot(contains('verroudns setup')));
+      expect(
+        machine.commands.where((c) => c.startsWith('verroudns block')),
+        isEmpty,
+      );
       expect(machine.rescues, [false]);
       final text = report();
       expect(text, contains('❌ Échec, machine remise en état.'));
@@ -227,6 +211,30 @@ void main() {
 
       expect(await runner().run(), E2eExit.failedRestored);
       expect(report(), contains('Droits du service $engine (SDDL)'));
+    });
+
+    test('an anti-bypass list with ATTENTION fails phase B', () async {
+      machine.faults.add('bypass-list-warning');
+
+      expect(await runner().run(), E2eExit.failedRestored);
+      expect(report(), contains('Liste anti-contournement chargée'));
+    });
+
+    test(
+      'an anti-bypass list with fewer than 10000 domains fails phase B',
+      () async {
+        machine.faults.add('bypass-list-small');
+
+        expect(await runner().run(), E2eExit.failedRestored);
+        expect(report(), contains('Liste anti-contournement chargée'));
+      },
+    );
+
+    test('an archive containing api_key.dpapi fails phase F1', () async {
+      machine.faults.add('archive-leaks-api-key');
+
+      expect(await runner().run(), E2eExit.failedRestored);
+      expect(report(), contains('Archive créée, sans clé API'));
     });
 
     test('an uninstall that leaves a rule fails phase F1', () async {

@@ -38,11 +38,6 @@ void main() {
 
   String report() => File('${dir.path}/rapport.md').readAsStringSync();
 
-  String allFiles() => [
-    for (final f in dir.listSync(recursive: true).whereType<File>())
-      f.readAsStringSync(),
-  ].join('\n');
-
   group('happy path', () {
     test('passes every phase and leaves the machine as before', () async {
       final code = await runner().run();
@@ -59,7 +54,6 @@ void main() {
         'W-11/12.',
         'W-17.',
         'W-18.',
-        'W-14.',
         'W-23/24/28.',
         'W-19.',
         'W-20.',
@@ -78,7 +72,6 @@ void main() {
       expect(machine.nrptRules, isEmpty);
       expect(machine.extraFirewallRules, isEmpty);
       expect(machine.port53Squatted, isFalse);
-      expect(allFiles(), isNot(contains(fakeApiKey)));
     });
 
     test('runs every automated bypass attack in order', () async {
@@ -89,7 +82,6 @@ void main() {
       expect(
         machine.commands,
         containsAllInOrder([
-          'resolve api.nextdns.io',
           'verroudns lock add test --for 10m --text 20',
           'Set-DnsClientServerAddress Wi-Fi 1.1.1.1',
           'Set-DnsClientServerAddress Wi-Fi 2606:4700:4700::1111',
@@ -97,7 +89,6 @@ void main() {
           'hosts append ${BypassArtifacts.hostsLines.join(' ; ')}',
           'Add-DnsClientNrptRule .example.org 1.1.1.1',
           'Add-DnsClientNrptRule .verrou-essai.local 1.1.1.1',
-          'DELETE /profiles/abc123',
           'verroudns uninstall',
           'POST /v1/uninstall (no admin)',
           'Disable-NetFirewallRule VerrouDNS-dev-DNS-UDP',
@@ -191,35 +182,6 @@ void main() {
     });
 
     test(
-      'W-14: recreates deleted profile while keeping block active',
-      () async {
-        final code = await runner().run();
-
-        expect(code, E2eExit.ok, reason: console.join('\n'));
-        final text = report();
-        expect(text, contains('Adresses de api.nextdns.io relevées (W-14)'));
-        expect(
-          text,
-          contains('W-14 : profil abc123 supprimé par l’API NextDNS'),
-        );
-        expect(
-          text,
-          contains('W-14 : nouveau profil NextDNS créé en moins de 150 s'),
-        );
-        expect(text, contains('def456'));
-        expect(
-          text,
-          contains('W-14 : example.org bloqué pendant toute la fenêtre'),
-        );
-        expect(
-          text,
-          contains('W-14 : example.com pendant la fenêtre : 0 échec(s) sur'),
-        );
-        expect(allFiles(), isNot(contains(fakeApiKey)));
-      },
-    );
-
-    test(
       'W-24b: enters degraded mode, refuses immediate uninstall, then removes',
       () async {
         final code = await runner().run();
@@ -307,23 +269,6 @@ void main() {
       expect(machine.rescues, [false]);
       expect(machine.installed, isFalse);
     });
-
-    test(
-      'W-14: example.org resolving during deletion window fails and restores',
-      () async {
-        machine.faults.add('w14-unblocked-during-window');
-
-        final code = await runner().run();
-
-        expect(code, E2eExit.failedRestored);
-        expect(
-          report(),
-          contains('W-14 : example.org bloqué pendant toute la fenêtre'),
-        );
-        expect(machine.rescues, [false]);
-        expect(machine.installed, isFalse);
-      },
-    );
 
     test(
       'W-4: Start=4 not repaired fails and resets Start=2 best-effort',

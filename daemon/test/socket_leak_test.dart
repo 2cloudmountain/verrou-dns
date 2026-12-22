@@ -127,7 +127,7 @@ void main() {
     await silent.expectAllClosed();
   });
 
-  test('NextDNS API calls that time out leave no socket open', () async {
+  test('HTTP calls that time out leave no socket open', () async {
     final transport = IoHttpTransport(
       timeout: const Duration(milliseconds: 200),
       connectionFactory: BootstrapConnector(addresses: ['127.0.0.1']).call,
@@ -138,7 +138,7 @@ void main() {
         transport.send(
           HttpCall(
             method: 'GET',
-            url: Uri.parse('http://api.test.invalid:${silent.port}/profiles'),
+            url: Uri.parse('http://api.test.invalid:${silent.port}/list'),
           ),
         ),
         throwsA(isA<TransportException>()),

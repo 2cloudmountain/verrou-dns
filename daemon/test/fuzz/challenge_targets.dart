@@ -201,10 +201,7 @@ Future<void> _secrecy(Random r) async {
     renderer: ChallengeImageRenderer(random: Random(r.nextInt(1 << 32))),
   );
   final length = r.pick([20, 50, 200, 500]);
-  final challenge = manager.start(
-    r.chance(0.8) ? ExitPurpose('b${r.nextInt(3)}') : const FallbackPurpose(),
-    length,
-  );
+  final challenge = manager.start(ExitPurpose('b${r.nextInt(3)}'), length);
   for (var i = 0, n = r.range(1, 3); i < n; i++) {
     final target = challenge.session.target;
     final image = manager.imageOf(challenge);

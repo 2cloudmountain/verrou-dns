@@ -6,11 +6,10 @@ import 'package:verroudns_app/src/api/credentials.dart';
 import 'package:verroudns_core/verroudns_core.dart';
 
 /// The local API of the engine (PLAN §6), as the app sees it. The app never
-/// touches the system, the state files or NextDNS: everything goes through
-/// here. Every failure is an [ApiException] (status 0: engine unreachable).
+/// touches the system or the state files: everything goes through here.
+/// Every failure is an [ApiException] (status 0: engine unreachable).
 abstract interface class VerrouApi {
   Future<EngineStatus> status();
-  Future<EngineStatus> setup(String apiKey);
   Future<List<BlockTemplate>> templates();
   Future<List<BlockView>> blocks();
   Future<BlockView> createBlock(CreateBlockRequest request);
@@ -30,8 +29,14 @@ abstract interface class VerrouApi {
   /// Cancels the running exit countdown.
   Future<void> cancelExit(String id);
 
-  /// Starts the 500-character challenge of the fallback mode.
-  Future<ExitStarted> startFallback();
+  /// The « Mon VPN » setting.
+  Future<VpnView> vpn();
+
+  /// Allows another VPN: at once, or after a delay while a block is locked.
+  Future<VpnView> setVpn(SetVpnRequest request);
+
+  /// Drops the waiting change of VPN.
+  Future<VpnView> cancelVpnChange();
 
   void close();
 }
@@ -52,11 +57,6 @@ final class HttpVerrouApi implements VerrouApi {
   @override
   Future<EngineStatus> status() async =>
       EngineStatus.fromJson(await _json('GET', 'status'));
-
-  @override
-  Future<EngineStatus> setup(String apiKey) async => EngineStatus.fromJson(
-    await _json('POST', 'setup', SetupRequest(apiKey).toJson()),
-  );
 
   @override
   Future<List<BlockTemplate>> templates() async =>
@@ -110,8 +110,15 @@ final class HttpVerrouApi implements VerrouApi {
       _send('DELETE', 'blocks/${_id(id)}/exit');
 
   @override
-  Future<ExitStarted> startFallback() async =>
-      ExitStarted.fromJson(await _json('POST', 'fallback'));
+  Future<VpnView> vpn() async => VpnView.fromJson(await _json('GET', 'vpn'));
+
+  @override
+  Future<VpnView> setVpn(SetVpnRequest request) async =>
+      VpnView.fromJson(await _json('PUT', 'vpn', request.toJson()));
+
+  @override
+  Future<VpnView> cancelVpnChange() async =>
+      VpnView.fromJson(await _json('DELETE', 'vpn'));
 
   @override
   void close() => _http.close(force: true);

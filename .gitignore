@@ -17,7 +17,7 @@ app/**/Flutter/ephemeral/
 .DS_Store
 Thumbs.db
 
-# Secrets: never commit a NextDNS API key or a local API token
+# Secrets: never commit an API key or a local API token
 .env
 .env.*
 *.token

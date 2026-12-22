@@ -14,10 +14,9 @@ abstract interface class ClosableHttpTransport implements HttpTransport {
 
 /// `HttpTransport` backed by `dart:io`.
 ///
-/// M2: plain [HttpClient], resolving host names with the system DNS. Only
-/// for the manual NextDNS script. From M3 (spike S1) the daemon passes a
-/// `connectionFactory` that connects to bootstrap IPs with SNI, so it never
-/// depends on the system DNS (which points to itself).
+/// The daemon passes a `connectionFactory` that connects to known IPs with
+/// SNI (spike S1), so it never depends on the system DNS (which points to
+/// itself). Without one, host names go through the system DNS.
 final class IoHttpTransport implements ClosableHttpTransport {
   IoHttpTransport({
     this.timeout = const Duration(seconds: 15),

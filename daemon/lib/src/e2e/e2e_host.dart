@@ -91,12 +91,8 @@ abstract interface class E2eHost {
   /// Files the binary needs next to it (WinSW on Windows, none on macOS).
   bool get companionFilesPresent;
 
-  /// Runs `build/verroudns-dev` with [arguments]. The NextDNS API key is
-  /// passed only when [withApiKey] (`setup`).
-  Future<CommandOutcome> verroudns(
-    List<String> arguments, {
-    bool withApiKey = false,
-  });
+  /// Runs `build/verroudns-dev` with [arguments].
+  Future<CommandOutcome> verroudns(List<String> arguments);
 
   // --- Read-only state
 
@@ -281,29 +277,14 @@ abstract interface class WindowsE2eOps {
   /// one-shot scheduled task (`VerrouDNS-e2e-system`), waits until it finishes
   /// (at most 60 s), then deletes the task.
   Future<CommandOutcome> runAsSystem(String commandLine);
-
-  // --- System DNS & NextDNS API (W-14)
-
-  /// Resolves [host] through the system DNS (`InternetAddress.lookup`),
-  /// returning IP addresses as strings or an empty list on error.
-  Future<List<String>> resolveWithSystemDns(String host);
-
-  /// Sends `DELETE https://api.nextdns.io/profiles/<profileId>` directly to
-  /// [apiAddresses] (IP + SNI, never using the system DNS). Returns
-  /// `statusCode: 0` on transport error, without ever including [apiKey].
-  Future<({int statusCode, String body})> deleteNextDnsProfile({
-    required String profileId,
-    required String apiKey,
-    required List<String> apiAddresses,
-  });
 }
 
 /// The engine's clock as `GET /v1/status` reports it.
 typedef EngineClock = ({DateTime now, DateTime? trustedTime});
 
 /// Checks added so that only what really needs a physical Mac is left to a
-/// person: M-4, M-5, M-6, M-7,
-/// M-9, M-18, the fallback mode of M-12 and the `pf` anchors of other tools.
+/// person: M-4, M-5, M-6, M-7, M-9, M-18, M-12 (unreachable DNS servers) and
+/// the `pf` anchors of other tools.
 abstract interface class MacosExtraOps {
   // --- Browsers (M-5)
 
@@ -347,7 +328,7 @@ abstract interface class MacosExtraOps {
   /// The engine's clock (`GET /v1/status`), `null` when it does not answer.
   Future<EngineClock?> engineClock();
 
-  // --- Packet filter (fallback of M-12, M-14, M-20)
+  // --- Packet filter (M-12, M-14, M-20)
 
   /// Loads [rules] in the test anchor `com.apple/verrou-essai` (never
   /// VerrouDNS's own anchor).
@@ -522,19 +503,4 @@ abstract interface class MacosE2eOps implements MacE2eOps, MacosExtraOps {
   /// Deletes `state.json*` in the data directory (as root), and the spare
   /// copy with [withCopy].
   Future<CommandOutcome> deleteStateFiles({bool withCopy = false});
-
-  // --- System DNS & NextDNS API (M-12 / W-14)
-
-  /// Resolves [host] through the system DNS (`InternetAddress.lookup`),
-  /// returning IP addresses as strings or an empty list on error.
-  Future<List<String>> resolveWithSystemDns(String host);
-
-  /// Sends `DELETE https://api.nextdns.io/profiles/<profileId>` directly to
-  /// [apiAddresses] (IP + SNI, never using the system DNS). Returns
-  /// `statusCode: 0` on transport error, without ever including [apiKey].
-  Future<({int statusCode, String body})> deleteNextDnsProfile({
-    required String profileId,
-    required String apiKey,
-    required List<String> apiAddresses,
-  });
 }

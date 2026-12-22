@@ -76,7 +76,6 @@ void main() {
     expect(mac.questions.any((q) => q.contains('iPhone')), isFalse);
     expect(text, contains('P-3 : veille de 61 s puis réveil'));
     expect(text, contains('P-4 : Cold Turkey bloque toujours ses sites'));
-    expect(text, contains('Points de référence du mode secours joignables'));
     expect(text, contains('Ancres pf des autres outils toujours chargées'));
     expect(mac.questions, hasLength(5));
     expect(mac.installed, isFalse);
@@ -114,17 +113,6 @@ void main() {
 
     expect(code, E2eExit.failedRestored);
     expect(report(), contains('P-4 : Cold Turkey bloque toujours'));
-  });
-
-  test('tells at once when a local pf rule makes the fallback impossible '
-      '(another tool’s pf anchor)', () async {
-    mac.faults.add('reference-points-blocked');
-    mac.answers.addAll(['passer', 'passer', 'passer']);
-
-    final code = await runner().run();
-
-    expect(code, E2eExit.ok, reason: console.join('\n'));
-    expect(report(), contains('IMPOSSIBLE sur cette machine'));
   });
 
   test('refuses to start while a VPN is connected', () async {

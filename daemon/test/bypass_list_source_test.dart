@@ -8,6 +8,22 @@ import 'support/dns_fixtures.dart';
 /// A local HTTPS server on a random port. `dns.test.invalid` cannot resolve
 /// (RFC 6761), which proves that the system DNS is never asked.
 void main() {
+  test('isUsableAddress refuses what a blocked name resolves to', () {
+    for (final ip in [
+      '0.0.0.0',
+      '::',
+      '127.0.0.1',
+      '::1',
+      'fe80::1',
+      '224.0.0.1',
+      'not an ip',
+    ]) {
+      expect(isUsableAddress(ip), isFalse, reason: ip);
+    }
+    expect(isUsableAddress('185.199.108.133'), isTrue);
+    expect(isUsableAddress('2606:50c0:8000::154'), isTrue);
+  });
+
   const tls = 'test/fixtures/tls';
   late HttpServer server;
   late Uri url;

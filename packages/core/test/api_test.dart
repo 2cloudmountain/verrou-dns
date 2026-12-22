@@ -42,28 +42,26 @@ void main() {
       final status = EngineStatus(
         version: kVerrouVersion,
         buildMode: kBuildModeLabel,
-        mode: EngineMode.apiAccessLost,
+        mode: EngineMode.normal,
         now: monday(10),
         trustedTime: null,
-        profileId: 'abc123',
-        nextDnsReachable: false,
-        nextDnsFailingSince: monday(9, 55),
-        lastSyncAt: monday(9, 50),
-        lastSyncError: 'Accès refusé.',
-        fallbackAvailable: true,
-        fallbackActiveUntil: null,
-        fallbackUpstream: null,
+        dnsReachable: false,
+        dnsFailingSince: monday(9, 55),
         systemAdapter: 'DryRun',
         systemError: null,
         blockCount: 3,
         activeBlockCount: 2,
         lockedBlockCount: 1,
+        dnsServer: 'Google',
       );
 
       final back = EngineStatus.fromJson(wire(status.toJson()));
 
       expect(back.toJson(), status.toJson());
-      expect(back.mode, EngineMode.apiAccessLost);
+      expect(back.mode, EngineMode.normal);
+      expect(back.dnsReachable, isFalse);
+      expect(back.dnsFailingSince, monday(9, 55));
+      expect(back.dnsServer, 'Google');
       expect(back.trustedTime, isNull);
     });
 
@@ -74,14 +72,8 @@ void main() {
         mode: EngineMode.degraded,
         now: monday(10),
         trustedTime: monday(10),
-        profileId: 'abc123',
-        nextDnsReachable: true,
-        nextDnsFailingSince: null,
-        lastSyncAt: null,
-        lastSyncError: null,
-        fallbackAvailable: false,
-        fallbackActiveUntil: null,
-        fallbackUpstream: null,
+        dnsReachable: true,
+        dnsFailingSince: null,
         systemAdapter: 'Windows',
         systemError: null,
         blockCount: 0,
@@ -98,6 +90,41 @@ void main() {
       expect(back.uninstalling, isTrue);
     });
 
+    test('still sends the fields the older clients require', () {
+      final json = EngineStatus(
+        version: kVerrouVersion,
+        buildMode: kBuildModeLabel,
+        mode: EngineMode.normal,
+        now: monday(10),
+        trustedTime: null,
+        dnsReachable: true,
+        dnsFailingSince: null,
+        systemAdapter: 'DryRun',
+        systemError: null,
+        blockCount: 0,
+        activeBlockCount: 0,
+        lockedBlockCount: 0,
+      ).toJson();
+
+      expect(json['nextDnsReachable'], isTrue);
+      expect(json['fallbackAvailable'], isFalse);
+      for (final key in [
+        'profileId',
+        'nextDnsFailingSince',
+        'lastSyncAt',
+        'lastSyncError',
+        'fallbackActiveUntil',
+        'fallbackUpstream',
+      ]) {
+        expect(json, containsPair(key, isNull));
+      }
+    });
+
+    test('a mode of an engine with NextDNS reads as unknown', () {
+      expect(EngineMode.fromJson('apiAccessLost'), EngineMode.unknown);
+      expect(EngineMode.fromJson('fallback'), EngineMode.unknown);
+    });
+
     test('reads a status without the M5 fields', () {
       final json =
           wire(
@@ -107,14 +134,8 @@ void main() {
                 mode: EngineMode.normal,
                 now: monday(10),
                 trustedTime: null,
-                profileId: null,
-                nextDnsReachable: true,
-                nextDnsFailingSince: null,
-                lastSyncAt: null,
-                lastSyncError: null,
-                fallbackAvailable: false,
-                fallbackActiveUntil: null,
-                fallbackUpstream: null,
+                dnsReachable: true,
+                dnsFailingSince: null,
                 systemAdapter: 'DryRun',
                 systemError: null,
                 blockCount: 0,
@@ -310,16 +331,6 @@ void main() {
       expect(
         ExitPolicy.fromJson(const {'randomTextLength': 200}),
         ExitPolicy(randomTextLength: 200),
-      );
-    });
-
-    test('SetupRequest never prints the key', () {
-      const request = SetupRequest('secret-key');
-
-      expect(request.toString(), isNot(contains('secret')));
-      expect(
-        SetupRequest.fromJson(wire(request.toJson())).apiKey,
-        'secret-key',
       );
     });
   });

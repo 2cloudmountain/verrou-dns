@@ -23,16 +23,13 @@ import 'package:verroudns_daemon/src/engine/block_service.dart';
 import 'package:verroudns_daemon/src/engine/challenge_manager.dart';
 import 'package:verroudns_daemon/src/engine/dns_control.dart';
 import 'package:verroudns_daemon/src/engine/engine.dart';
-import 'package:verroudns_daemon/src/engine/nextdns_gateway.dart';
 import 'package:verroudns_daemon/src/logging/daemon_logger.dart';
 import 'package:verroudns_daemon/src/logging/log_rotation.dart';
-import 'package:verroudns_daemon/src/net/install_bootstrap.dart';
-import 'package:verroudns_daemon/src/storage/bootstrap_store.dart';
 import 'package:verroudns_daemon/src/storage/client_token.dart';
 import 'package:verroudns_daemon/src/storage/data_paths.dart';
 import 'package:verroudns_daemon/src/storage/degraded_store.dart';
 import 'package:verroudns_daemon/src/storage/engine_config.dart';
-import 'package:verroudns_daemon/src/storage/secret_store.dart';
+import 'package:verroudns_daemon/src/storage/nextdns_leftovers.dart';
 import 'package:verroudns_daemon/src/storage/state_copy.dart';
 import 'package:verroudns_daemon/src/storage/state_store.dart';
 import 'package:verroudns_daemon/src/system/command_runner.dart';
@@ -45,7 +42,6 @@ import 'package:verroudns_daemon/src/system/macos/macos_state_copy.dart';
 import 'package:verroudns_daemon/src/system/macos/network_watcher.dart';
 import 'package:verroudns_daemon/src/system/open_file_limit.dart';
 import 'package:verroudns_daemon/src/system/system_adapter.dart';
-import 'package:verroudns_daemon/src/system/windows/dpapi.dart';
 import 'package:verroudns_daemon/src/system/windows/registry.dart';
 import 'package:verroudns_daemon/src/system/windows/service_guard.dart';
 import 'package:verroudns_daemon/src/system/windows/service_manager.dart';
@@ -102,11 +98,9 @@ final class _Host {
   _Host({
     required this.paths,
     required this.system,
-    required this.secrets,
     required this.dnsAddresses,
     required this.dnsPort,
     required this.apiPort,
-    required this.resolveBootstrapWithSystemDns,
     required this.retryDnsBind,
     required this.description,
     this.stateCopy,
@@ -118,14 +112,9 @@ final class _Host {
 
   final DataPaths paths;
   final SystemAdapter system;
-  final SecretStore secrets;
   final List<InternetAddress> dnsAddresses;
   final int dnsPort;
   final int apiPort;
-
-  /// Dry run only: the installed engine never uses the system DNS (it is
-  /// itself); `install` resolved the addresses before (decision 006 §8).
-  final bool resolveBootstrapWithSystemDns;
 
   /// Service: keep retrying port 53 instead of exiting.
   final bool retryDnsBind;
@@ -257,25 +246,6 @@ Future<int> runEngine(
     monotonic: monotonic,
     lastKnownTrustedTime: state.lastKnownTrustedTime,
   );
-  final deviceName = nextDnsDeviceName(Platform.localHostname);
-  final bootstrapStore = BootstrapStore(paths.bootstrap);
-  var bootstrap = bootstrapStore.load();
-  if (bootstrap.isEmpty && host.resolveBootstrapWithSystemDns) {
-    // Installation step (PLAN §5.5, step 2), simulated by the dry run: the
-    // built-in anycast addresses alone may not answer (decision 006).
-    bootstrap = await resolveForInstall([
-      DohEndpoint.nextDnsHost,
-      NextDnsApiGateway.apiHost,
-    ]);
-    if (bootstrap.isNotEmpty) {
-      await bootstrapStore.save(bootstrap);
-      logger.info(
-        'run',
-        'Adresses NextDNS initiales (DNS système, étape d’installation) : '
-            '$bootstrap',
-      );
-    }
-  }
   final dohDebug = logger.debugSink('doh');
   DnsUpstream upstreamFor(DohEndpoint endpoint) => DohUpstream(
     endpoint,
@@ -294,12 +264,10 @@ Future<int> runEngine(
   // The blocks are unknown: nothing resolves (fail-closed, decision 024 D8).
   final initialUpstream = degraded != null
       ? _FailClosedUpstream() as DnsUpstream
-      : upstreamFor(
-          ResolverDnsControl.nextDnsEndpoint(
-            state.nextDnsProfileId,
-            deviceName,
-            bootstrap[DohEndpoint.nextDnsHost] ?? const [],
-          ),
+      : FailoverUpstream(
+          config.dnsServers.map(failoverServerFor),
+          clock: monotonic,
+          log: logger.forComponent('dns'),
         );
   final dnsDebug = logger.debugSink('dns');
   final resolver = DnsResolver(
@@ -313,7 +281,7 @@ Future<int> runEngine(
   // Asks Cloudflare, then Google, for the time (see
   // `Engine.trustedTimeProbe`). Only the `Date` header of the answer is used.
   final timeProbe = FailoverUpstream(
-    config.fallbackEndpoints.map(failoverServerFor),
+    config.dnsServers.map(failoverServerFor),
     clock: monotonic,
   );
   Future<void> probeTime() async {
@@ -327,15 +295,7 @@ Future<int> runEngine(
   late final Engine engine;
   final dns = ResolverDnsControl(
     resolver: resolver,
-    initialProfileId: state.nextDnsProfileId,
-    deviceName: deviceName,
-    upstreamFactory: upstreamFor,
-    fallbackUpstreamFactory: failoverServerFor,
-    initialKnownIps: bootstrap[DohEndpoint.nextDnsHost] ?? const [],
-    failClosed: degraded != null,
-    onNextDnsResult: ({required ok}) => engine.onNextDnsResult(ok: ok),
-    log: logger.forComponent('dns'),
-    clock: monotonic,
+    onResult: ({required ok}) => engine.onDnsResult(ok: ok),
   );
   final random = Random.secure();
   engine = Engine(
@@ -344,14 +304,7 @@ Future<int> runEngine(
     clock: clock,
     monotonic: monotonic,
     system: host.system,
-    nextDns: NextDnsApiGateway(
-      profileName: kNextDnsProfileName,
-      onServerTime: clock.recordServerTime,
-      random: random,
-      debugLog: logger.debugSink('nextdns'),
-    ),
     dns: dns,
-    secrets: host.secrets,
     config: config,
     blocks: BlockService(
       limits: LockLimits.current,
@@ -362,9 +315,7 @@ Future<int> runEngine(
       clock: monotonic,
       renderer: ChallengeImageRenderer(random: random),
     ),
-    bootstrapStore: bootstrapStore,
     killSwitch: kVerrouDev ? KillSwitch.forPlatform() : null,
-    profileStore: ProfileStore(paths.profile),
     degraded: degraded,
     uninstaller: host.uninstaller,
     updates: switch (host.releaseInstaller) {
@@ -380,15 +331,14 @@ Future<int> runEngine(
     trustedTimeProbe: probeTime,
     bypassList: BypassListManager(
       store: BypassListStore(paths.bypassList),
-      // Cloudflare then Google, not NextDNS: its denylist would stop the
-      // download when a block names GitHub.
       source: HttpBypassListSource(
-        resolvers: [for (final e in config.fallbackEndpoints) upstreamFor(e)],
+        resolvers: [for (final e in config.dnsServers) upstreamFor(e)],
       ),
       monotonic: monotonic,
       now: () => clock.bestEffortNow,
       log: logger.forComponent('liste'),
     ),
+    nextDnsFiles: nextDnsFiles(paths),
     log: logger.forComponent('engine'),
   );
 
@@ -510,11 +460,9 @@ _Host _dryRunHost(RunOptions options) {
   return _Host(
     paths: paths,
     system: DryRunSystemAdapter(),
-    secrets: FileSecretStore(paths.apiKey),
     dnsAddresses: [InternetAddress.loopbackIPv4],
     dnsPort: options.dnsPort,
     apiPort: options.apiPort,
-    resolveBootstrapWithSystemDns: true,
     retryDnsBind: false,
     description: 'mode DryRun : rien n’est modifié sur le système.',
   );
@@ -529,11 +477,9 @@ _Host _windowsHost(SystemClock systemClock) {
   return _Host(
     paths: paths,
     system: adapter,
-    secrets: DpapiSecretStore(paths.apiKeyDpapi, MachineDpapi()),
     dnsAddresses: [InternetAddress.loopbackIPv4, InternetAddress.loopbackIPv6],
     dnsPort: 53,
     apiPort: kApiPort,
-    resolveBootstrapWithSystemDns: false,
     retryDnsBind: true,
     description: 'service Windows ${layout.engineService}.',
     stateCopy: windowsStateCopy(layout, commands),
@@ -594,11 +540,9 @@ _Host _macHost(SystemClock systemClock) {
   return _Host(
     paths: paths,
     system: adapter,
-    secrets: FileSecretStore(paths.apiKey),
     dnsAddresses: [InternetAddress.loopbackIPv4, InternetAddress.loopbackIPv6],
     dnsPort: 53,
     apiPort: kApiPort,
-    resolveBootstrapWithSystemDns: false,
     retryDnsBind: true,
     description: 'service launchd ${layout.label(LaunchdJob.engine)}.',
     stateCopy: macStateCopy(layout, commands),

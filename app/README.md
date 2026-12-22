@@ -1,6 +1,6 @@
 # app/ — Flutter desktop app (Windows + macOS)
 
-Client of the engine's local API (`/v1/…`), using the DTOs of `packages/core`. The app never touches the system, the state or NextDNS: blocking goes on without it. The app's texts are in French for now.
+Client of the engine's local API (`/v1/…`), using the DTOs of `packages/core`. The app never touches the system or the state: blocking goes on without it. The app's texts are in French for now.
 
 ## Run (development)
 Requirements: Flutter stable 3.50 (Dart 3.14), Visual Studio C++ (Windows) or Xcode (macOS), `flutter pub get` at the repository root.

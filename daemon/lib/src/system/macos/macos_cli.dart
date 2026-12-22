@@ -2,9 +2,9 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:verroudns_core/verroudns_core.dart';
+import 'package:verroudns_daemon/src/bypass/bypass_list_source.dart';
 import 'package:verroudns_daemon/src/cli/api_client.dart';
 import 'package:verroudns_daemon/src/cli/cli_format.dart';
-import 'package:verroudns_daemon/src/net/install_bootstrap.dart';
 import 'package:verroudns_daemon/src/storage/client_token.dart';
 import 'package:verroudns_daemon/src/system/command_runner.dart';
 import 'package:verroudns_daemon/src/system/install_refused.dart';
@@ -86,7 +86,7 @@ Future<int> macInstall({
       sourceExecutable: File(Platform.resolvedExecutable),
       port53Occupant: () => macPort53Occupant(quiet),
       nextDnsLeftovers: () => nextDnsLeftovers(quiet),
-      resolveNextDns: resolveForInstall,
+      downloadBypassList: downloadBypassListForInstall,
     ),
     launchd: LaunchdControl(commands),
     commands: commands,
@@ -119,7 +119,7 @@ Future<int> macInstall({
   out
     ..writeln(formatStatus(status))
     ..writeln()
-    ..writeln('Installé. Configurer NextDNS : ${layout.executableName} setup');
+    ..writeln('Installé. Créer les blocs dans l’application.');
   if (kVerrouDev) {
     out.writeln(
       'Mode dev : coupe-circuit = créer le fichier '

@@ -1,15 +1,12 @@
 import 'package:verroudns_core/verroudns_core.dart';
 
 /// Decides whether the local DNS server answers a name itself as blocked.
-///
-/// V2 extension point (PLAN §10, "approach B"): a fully local filtering
-/// source can implement this interface.
 abstract interface class FilterSource {
   /// Whether a query for [name] (lowercase, no trailing dot) is blocked.
   bool blocks(String name);
 }
 
-/// A set of blocked domains; each covers its subdomains (like NextDNS).
+/// A set of blocked domains; each covers its subdomains.
 final class DomainSetFilter implements FilterSource {
   /// [domains] are normalized with [Domains.normalize] (throws on invalid).
   DomainSetFilter(Iterable<String> domains)

@@ -191,7 +191,7 @@ List<RuleViolation> validatePasswordAttempt(Lock lock, DateTime? trustedNow) {
         ErrorCodes.exitPasswordRetryLater,
         trustedNow == null
             ? 'Trop d’essais : heure fiable indisponible, réessayez quand '
-                  'NextDNS répondra.'
+                  'Internet répondra.'
             : 'Trop d’essais : prochain essai possible dans '
                   '${_formatWait(retryAt.difference(trustedNow))}.',
       ),
@@ -202,7 +202,7 @@ List<RuleViolation> validatePasswordAttempt(Lock lock, DateTime? trustedNow) {
     return const [
       RuleViolation(
         ErrorCodes.exitRequiresTrustedTime,
-        'Heure fiable indisponible (NextDNS injoignable ?) : après plusieurs '
+        'Heure fiable indisponible (Internet coupé ?) : après plusieurs '
         'erreurs, le mot de passe ne peut être réessayé qu’avec l’heure '
         'fiable.',
       ),

@@ -65,3 +65,10 @@ DateTime? nextBlockTransition(Block block, EvaluationTime time) {
   if (!block.enabled) return null;
   return block.schedule.nextTransitionAfter(time.bestEffortNow, time.zone);
 }
+
+/// Every domain blocked now: those of the active blocks, locked or not
+/// (decision 024).
+Set<String> activeDomains(Iterable<Block> blocks, EvaluationTime time) => {
+  for (final block in blocks)
+    if (isBlockActive(block, time)) ...block.domains,
+};

@@ -59,8 +59,6 @@ jobs:
         # Shorter than the job: when the scenario hangs, the steps below
         # (network state, evidence upload) still run (run 49886732506).
         timeout-minutes: 30
-        env:
-          NEXTDNS_API_KEY: ${{ secrets.NEXTDNS_API_KEY }}
         run: |
           .\build\verroudns-e2e.exe run
           $code = $LASTEXITCODE
@@ -116,8 +114,6 @@ jobs:
 
       - name: Lock options scenario
         timeout-minutes: 30
-        env:
-          NEXTDNS_API_KEY: ${{ secrets.NEXTDNS_API_KEY }}
         run: |
           .\build\verroudns-e2e.exe options
           $code = $LASTEXITCODE
@@ -165,8 +161,6 @@ jobs:
         # Shorter than the job: when the scenario hangs, the steps below
         # (network state, evidence upload) still run (run 49886732506).
         timeout-minutes: 30
-        env:
-          NEXTDNS_API_KEY: ${{ secrets.NEXTDNS_API_KEY }}
         run: |
           .\build\verroudns-e2e.exe bypass
           $code = $LASTEXITCODE
@@ -192,7 +186,7 @@ jobs:
 
   # Locked update (decision 018): install build 1, then updates, delay
   # under a lock, cancel, downgrade refused, rollback by the guardian, kill
-  # switch. No NextDNS key needed.
+  # switch.
   update:
     runs-on: windows-latest
     timeout-minutes: 45

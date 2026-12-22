@@ -8,8 +8,6 @@ import 'package:verroudns_daemon/src/e2e/macos_scenario.dart';
 import 'package:verroudns_daemon/src/e2e/real_probes.dart';
 import 'package:verroudns_daemon/src/e2e/rescue.dart';
 import 'package:verroudns_daemon/src/e2e/snapshot.dart';
-import 'package:verroudns_daemon/src/net/bootstrap_connector.dart';
-import 'package:verroudns_daemon/src/net/io_http_transport.dart';
 import 'package:verroudns_daemon/src/storage/client_token.dart';
 import 'package:verroudns_daemon/src/system/command_runner.dart';
 import 'package:verroudns_daemon/src/system/macos/launchd.dart';
@@ -73,8 +71,7 @@ final class MacE2eHost
   String get platformLabel => 'macOS';
 
   @override
-  String get resumeCommand =>
-      'sudo --preserve-env=NEXTDNS_API_KEY ./build/verroudns-e2e resume';
+  String get resumeCommand => 'sudo ./build/verroudns-e2e resume';
 
   @override
   bool get isAdmin => mac.isRoot();
@@ -99,17 +96,10 @@ final class MacE2eHost
   bool get companionFilesPresent => true;
 
   @override
-  Future<CommandOutcome> verroudns(
-    List<String> arguments, {
-    bool withApiKey = false,
-  }) async {
+  Future<CommandOutcome> verroudns(List<String> arguments) async {
     final r = await Process.run(
       devBinary.path,
       arguments,
-      // The key reaches `setup` only; an empty value hides it from the rest.
-      environment: {
-        'NEXTDNS_API_KEY': withApiKey ? _env['NEXTDNS_API_KEY'] ?? '' : '',
-      },
       stdoutEncoding: _utf8,
       stderrEncoding: _utf8,
     );
@@ -1121,55 +1111,6 @@ final class MacosBypassOps implements MacosE2eOps {
         : CommandOutcome(1, '', errors.join('\n'));
   }
 
-  // --- System DNS & NextDNS API (M-12 / W-14)
-
-  @override
-  Future<List<String>> resolveWithSystemDns(String host) async {
-    try {
-      final addresses = await InternetAddress.lookup(host);
-      return [for (final a in addresses) a.address];
-    } on Object {
-      return const [];
-    }
-  }
-
-  @override
-  Future<({int statusCode, String body})> deleteNextDnsProfile({
-    required String profileId,
-    required String apiKey,
-    required List<String> apiAddresses,
-  }) async {
-    if (apiAddresses.isEmpty) {
-      return (statusCode: 0, body: 'aucune adresse pour api.nextdns.io');
-    }
-    final transport = IoHttpTransport(
-      connectionFactory: BootstrapConnector(addresses: apiAddresses).call,
-    );
-    try {
-      final reply = await transport.send(
-        HttpCall(
-          method: 'DELETE',
-          url: Uri.parse('https://api.nextdns.io/profiles/$profileId'),
-          headers: {
-            'X-Api-Key': apiKey,
-            'User-Agent': 'VerrouDNS/$kVerrouVersion',
-          },
-        ),
-      );
-      final body = apiKey.isEmpty
-          ? reply.body.trim()
-          : reply.body.trim().replaceAll(apiKey, '***');
-      return (statusCode: reply.statusCode, body: body);
-    } on TransportException catch (e) {
-      final message = apiKey.isEmpty
-          ? e.message
-          : e.message.replaceAll(apiKey, '***');
-      return (statusCode: 0, body: message);
-    } finally {
-      transport.close();
-    }
-  }
-
   // --- Browsers (M-5)
 
   static const List<String> _firefoxDomains = [
@@ -1287,7 +1228,7 @@ final class MacosBypassOps implements MacosE2eOps {
     }
   }
 
-  // --- Packet filter (fallback of M-12, M-14, M-20)
+  // --- Packet filter (M-12, M-14, M-20)
 
   static const testAnchor = 'com.apple/verrou-essai';
 

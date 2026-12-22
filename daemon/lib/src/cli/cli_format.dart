@@ -45,36 +45,23 @@ String formatSchedule(Schedule schedule) => switch (schedule) {
 };
 
 const Map<EngineMode, String> _modeLabels = {
-  EngineMode.notConfigured:
-      'pas encore configuré (le DNS local filtre les blocs actifs)',
-  EngineMode.normal: 'normal (NextDNS décide)',
-  EngineMode.apiAccessLost:
-      'accès à l’API NextDNS perdu (les blocs verrouillés sont filtrés '
-      'localement)',
-  EngineMode.fallback: 'MODE SECOURS',
+  EngineMode.normal: 'normal',
   EngineMode.degraded:
       'DÉGRADÉ (état et copie perdus : Internet coupé, lecture seule)',
-  EngineMode.unknown: 'inconnu (moteur plus récent que cette commande)',
+  EngineMode.unknown: 'inconnu (moteur d’une autre version que cette commande)',
 };
 
 String formatStatus(EngineStatus s) {
   final trusted = s.trustedTime == null
       ? 'pas d’heure fiable : les verrous ne peuvent pas expirer'
       : 'heure fiable';
-  final nextDns = s.nextDnsReachable
-      ? 'joignable'
-      : 'INJOIGNABLE depuis ${formatInstant(s.nextDnsFailingSince ?? s.now)}';
-  final sync = s.lastSyncError != null
-      ? 'ERREUR — ${s.lastSyncError}'
-      : s.lastSyncAt != null
-      ? 'OK (${formatInstant(s.lastSyncAt!)})'
-      : 'pas encore faite';
-  final fallback = s.fallbackActiveUntil != null
-      ? 'ACTIF jusqu’au ${formatInstant(s.fallbackActiveUntil!)} '
-            '(amont : ${s.fallbackUpstream})'
-      : s.fallbackAvailable
-      ? 'disponible (dans l’application)'
-      : 'non disponible';
+  final dns = [
+    ?s.dnsServer,
+    if (s.dnsReachable)
+      'joignable'
+    else
+      'INJOIGNABLE depuis ${formatInstant(s.dnsFailingSince ?? s.now)}',
+  ].join(' ');
   final systemError = s.systemError == null
       ? ''
       : ' — ERREUR : ${s.systemError}';
@@ -88,10 +75,9 @@ String formatStatus(EngineStatus s) {
   return [
     'VerrouDNS $version (${s.buildMode}) — mode : ${_modeLabels[s.mode]}',
     'Heure : ${formatInstant(s.now)} ($trusted)',
-    'Profil NextDNS : ${s.profileId ?? 'aucun (lancer « verroudns setup »)'}',
-    'NextDNS (DoH) : $nextDns',
-    'Réconciliation : $sync',
-    'Mode secours : $fallback',
+    'Serveur DNS : $dns',
+    if (s.bypassList case final list?)
+      'Liste anti-contournement : ${formatBypassList(list)}',
     'Système : ${s.systemAdapter}$systemError',
     'Blocs : $blocks',
     if (s.mode == EngineMode.degraded) 'Mode dégradé depuis : $degradedSince',
@@ -99,6 +85,30 @@ String formatStatus(EngineStatus s) {
     if (s.pendingUpdate case final pending?)
       formatPendingUpdate(pending, s.lockedBlockCount > 0),
   ].join('\n');
+}
+
+/// `15458 domaines, du 22/12/2026 10:00:00`, and the warning if any.
+String formatBypassList(BypassListStatus list) => [
+  if (list.updatedAt case final updatedAt?)
+    '${list.domainCount} domaines, du ${formatInstant(updatedAt)}'
+  else
+    'absente',
+  if (list.warning case final warning?) 'ATTENTION : $warning',
+].join(' — ');
+
+String formatVpn(VpnView view) => [
+  'VPN autorisé : ${view.current.name}',
+  if (view.pending case final pending?) _formatPendingVpn(pending),
+  'Choix : ${[for (final c in view.choices) '${c.id} (${c.name})'].join(', ')}',
+].join('\n');
+
+String _formatPendingVpn(PendingVpnView pending) {
+  final when = switch (pending.readyAt) {
+    null => 'délai lancé dès l’heure fiable',
+    final at => 'effet au plus tard le ${formatInstant(at)}',
+  };
+  return 'Changement en attente : ${pending.vpn.name}, $when '
+      '(« verroudns vpn cancel » pour l’annuler)';
 }
 
 /// « verrouillé jusqu’au … » (mode B) or « verrouillé pendant les créneaux »

@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:test/test.dart';
 import 'package:verroudns_core/verroudns_core.dart';
@@ -8,7 +7,7 @@ import 'package:verroudns_daemon/verroudns_daemon.dart';
 import 'support/engine_fakes.dart';
 
 /// Storage added in M5 (decision 009 §7): rotation of the state backups,
-/// `profile.json`, the degraded mode files, DPAPI secret store.
+/// the degraded mode files.
 void main() {
   late Directory dir;
   late DataPaths paths;
@@ -307,20 +306,6 @@ void main() {
       expect(paths.degradedLog.readAsLinesSync(), hasLength(2));
     });
 
-    test('ProfileStore round-trips and ignores an unreadable file', () async {
-      final store = ProfileStore(paths.profile);
-
-      expect(store.read(), isNull);
-      await store.write('abc123');
-      expect(store.read(), 'abc123');
-
-      paths.profile.writeAsStringSync('garbage');
-      expect(store.read(), isNull);
-      // Valid JSON, invalid id: the DoH address could not be built.
-      paths.profile.writeAsStringSync('{"profileId": "abc/x"}');
-      expect(store.read(), isNull);
-    });
-
     test('DegradedSinceStore keeps the earliest date', () async {
       final store = DegradedSinceStore(paths.degradedSince);
 
@@ -337,32 +322,6 @@ void main() {
       expect(store.read(), isNull);
     });
   });
-
-  group('DpapiSecretStore', () {
-    test('stores only the encrypted key', () async {
-      final store = DpapiSecretStore(paths.apiKeyDpapi, _XorCipher());
-
-      expect(await store.readApiKey(), isNull);
-      await store.writeApiKey('  secret-key \n');
-
-      expect(await store.readApiKey(), 'secret-key');
-      expect(
-        String.fromCharCodes(paths.apiKeyDpapi.readAsBytesSync()),
-        isNot(contains('secret-key')),
-      );
-      expect(store.toString(), isNot(contains('secret')));
-    });
-  });
-}
-
-/// A reversible stand-in for DPAPI (the real one is tested on Windows).
-final class _XorCipher implements SecretCipher {
-  @override
-  Uint8List protect(Uint8List data) =>
-      Uint8List.fromList([for (final b in data) b ^ 0x5a]);
-
-  @override
-  Uint8List unprotect(Uint8List blob) => protect(blob);
 }
 
 StateUnreadableException unreadable(StateStore store) {

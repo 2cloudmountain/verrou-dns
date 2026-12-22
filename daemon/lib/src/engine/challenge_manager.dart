@@ -25,18 +25,6 @@ final class ExitPurpose extends ChallengePurpose {
   int get hashCode => blockId.hashCode;
 }
 
-/// Activation of the fallback mode (PLAN §3.6).
-@immutable
-final class FallbackPurpose extends ChallengePurpose {
-  const FallbackPurpose();
-
-  @override
-  bool operator ==(Object other) => other is FallbackPurpose;
-
-  @override
-  int get hashCode => (FallbackPurpose).hashCode;
-}
-
 /// One running challenge.
 final class ActiveChallenge {
   ActiveChallenge(this.id, this.purpose, this.session, this.lastActivity);

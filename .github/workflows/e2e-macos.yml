@@ -24,7 +24,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: e2e-macos-${{ github.ref }}
@@ -46,21 +45,6 @@ jobs:
           case ",${want// /}," in
             ,all,|*,${{ matrix.command }},*) echo "go=true" >> "$GITHUB_OUTPUT" ;;
           esac
-
-      # Every system test of the repository shares the NextDNS profile
-      # VerrouDNS-dev: a Windows run at the same time rewrites its denylist
-      # and both fail (seen on 2026-12-20, decision 021). Refuse to start.
-      - name: No e2e-windows run at the same time
-        if: steps.pick.outputs.go == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          busy=$(gh run list -R "$GITHUB_REPOSITORY" --workflow e2e-windows.yml \
-            --json status -q '[.[] | select(.status != "completed")] | length')
-          if [ "$busy" != "0" ]; then
-            echo "::error::e2e-windows is running ($busy run(s)): same NextDNS profile, try again once it is done."
-            exit 1
-          fi
 
       - uses: actions/checkout@v4
         if: steps.pick.outputs.go == 'true'
@@ -92,11 +76,9 @@ jobs:
         # (network state, evidence upload) still run.
         timeout-minutes: 45
         if: steps.pick.outputs.go == 'true'
-        env:
-          NEXTDNS_API_KEY: ${{ secrets.NEXTDNS_API_KEY }}
         run: |
           set +e
-          sudo --preserve-env=NEXTDNS_API_KEY,GITHUB_ACTIONS \
+          sudo --preserve-env=GITHUB_ACTIONS \
             ./build/verroudns-e2e ${{ matrix.command }}
           code=$?
           echo "verroudns-e2e exit code: $code"

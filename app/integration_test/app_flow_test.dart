@@ -151,11 +151,12 @@ void main() {
     );
   }
 
-  testWidgets('D1 · statut, réglages et clé NextDNS', (tester) async {
+  testWidgets('D1 · statut, réglages et « Mon VPN »', (tester) async {
     await openApp(tester);
 
     expect(find.textContaining('(dev)'), findsWidgets);
     expect(find.textContaining('DryRun'), findsWidgets);
+    expect(find.text('Liste anti-contournement'), findsOneWidget);
 
     await goTo(tester, 'Réglages');
     await waitFor(
@@ -165,31 +166,20 @@ void main() {
     );
     expect(find.textContaining('client.token'), findsWidgets);
 
-    final key = Platform.environment['NEXTDNS_API_KEY'] ?? '';
-    if (key.isEmpty) {
-      debugPrint(
-        'NOTE : NEXTDNS_API_KEY absente, l’enregistrement de la clé (D1) '
-        'n’est pas essayé.',
+    // No lock: a change of VPN applies at once.
+    for (final vpn in ['mullvad', 'surfshark']) {
+      final chip = find.byKey(ValueKey('vpn-$vpn'));
+      await waitFor(tester, chip, what: 'le choix « $vpn »');
+      await tapAndPump(tester, chip);
+      await waitFor(
+        tester,
+        find.byWidgetPredicate(
+          (w) => w is ChoiceChip && w.key == ValueKey('vpn-$vpn') && w.selected,
+        ),
+        what: 'le VPN « $vpn » choisi',
       );
-      return;
+      expect((await api.vpn()).current.id, vpn);
     }
-    await typeIn(tester, find.byKey(const ValueKey('api-key')), key);
-    await tapAndPump(tester, find.byKey(const ValueKey('api-key-save')));
-    await waitFor(
-      tester,
-      find.textContaining('Clé enregistrée'),
-      what: 'la clé acceptée par le moteur',
-      timeout: const Duration(seconds: 60),
-    );
-    final status = await api.status();
-    expect(status.profileId, isNotNull, reason: 'profil NextDNS du moteur');
-
-    await goTo(tester, 'Statut');
-    await waitFor(
-      tester,
-      find.text(status.profileId!),
-      what: 'l’identifiant du profil NextDNS sur le Statut',
-    );
   });
 
   testWidgets('D2 · blocs : modèle, bloc vide, planning', (tester) async {

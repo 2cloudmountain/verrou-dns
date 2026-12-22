@@ -138,10 +138,7 @@ enum ChallengeResult {
   lockLifted,
 
   /// The exit countdown started.
-  countdownStarted,
-
-  /// The fallback mode is active.
-  fallbackActivated;
+  countdownStarted;
 
   static ChallengeResult fromJson(String name) => values.firstWhere(
     (r) => r.name == name,

@@ -133,7 +133,7 @@ final class FirewallRule {
   /// The interactive sessions (every program the owner starts, elevated or
   /// not), NetworkService (the DNS Client service, which runs Windows' own
   /// DoH) and LocalService. Not SYSTEM: the engine runs as SYSTEM and needs
-  /// these resolvers (fallback, reference points, NextDNS).
+  /// these resolvers (Cloudflare, Google).
   static const resolverUsers = ['S-1-5-4', 'S-1-5-20', 'S-1-5-19'];
 
   static const _sidAliases = {

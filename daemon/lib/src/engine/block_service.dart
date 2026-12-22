@@ -1,7 +1,7 @@
 import 'package:verroudns_core/verroudns_core.dart';
 import 'package:verroudns_core/verroudns_core.dart' as core;
 
-/// Most distinct domains in all blocks: the NextDNS denylist limit.
+/// Most distinct domains in all blocks.
 const int kMaxDistinctDomains = 5000;
 
 /// The block operations of the API, as pure functions on [EngineState].
@@ -330,7 +330,7 @@ final class BlockService {
     if (lock.exitPolicy.countdown != null && trustedNow == null) {
       throw RuleViolationException.single(
         ErrorCodes.exitRequiresTrustedTime,
-        'Heure fiable indisponible (NextDNS injoignable ?) : le compte à '
+        'Heure fiable indisponible (Internet coupé ?) : le compte à '
         'rebours de sortie ne peut pas démarrer pour l’instant.',
       );
     }
@@ -430,8 +430,7 @@ final class BlockService {
     if (count > kMaxDistinctDomains) {
       throw RuleViolationException.single(
         ErrorCodes.tooManyDomains,
-        'Trop de domaines : $count au total, NextDNS en accepte au plus '
-        '$kMaxDistinctDomains.',
+        'Trop de domaines : $count au total, $kMaxDistinctDomains au plus.',
       );
     }
   }

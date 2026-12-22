@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:test/test.dart';
 import 'package:verroudns_daemon/src/dns/dns_message.dart';
 import 'package:verroudns_daemon/src/e2e/dns_probe.dart';
+import 'package:verroudns_daemon/src/e2e/scenario.dart';
 import 'package:verroudns_daemon/src/e2e/snapshot.dart';
 
 /// A response to `example.org A` with a compressed name in each answer.
@@ -46,11 +47,11 @@ void main() {
       expect(parseARecords(bytes), ['93.184.215.14', '1.2.3.4']);
     });
 
-    test('NXDOMAIN and 0.0.0.0 are both blocked, a real address is not', () {
+    test('only NXDOMAIN is blocked, 0.0.0.0 and real addresses are not', () {
       const nx = DnsProbe(rcode: DnsRcode.nxDomain, addresses: []);
       const zero = DnsProbe(rcode: DnsRcode.noError, addresses: ['0.0.0.0']);
       const real = DnsProbe(rcode: DnsRcode.noError, addresses: ['1.2.3.4']);
-      expect([nx.blocked, zero.blocked, real.blocked], [true, true, false]);
+      expect([nx.blocked, zero.blocked, real.blocked], [true, false, false]);
       expect([nx.resolved, zero.resolved, real.resolved], [false, false, true]);
     });
 
@@ -64,6 +65,50 @@ void main() {
     test('NOERROR without an address is not counted as blocked', () {
       const empty = DnsProbe(rcode: DnsRcode.noError, addresses: []);
       expect(empty.blocked, isFalse);
+    });
+  });
+
+  group('status helpers', () {
+    test('isDnsServerReachable checks the Serveur DNS line', () {
+      expect(
+        isDnsServerReachable('Serveur DNS : Cloudflare joignable\n'),
+        isTrue,
+      );
+      expect(isDnsServerReachable('Serveur DNS : Google joignable'), isTrue);
+      expect(
+        isDnsServerReachable(
+          'Serveur DNS : Cloudflare INJOIGNABLE depuis 22/12/2026 10:00:00',
+        ),
+        isFalse,
+      );
+      expect(isDnsServerReachable('VerrouDNS 0.1.0 — mode : normal'), isFalse);
+    });
+
+    test('hasHealthyBypassList requires at least 10000 domains and no '
+        'ATTENTION', () {
+      expect(
+        E2eScenario.hasHealthyBypassList(
+          'Liste anti-contournement : 15458 domaines, du 22/12/2026 10:00:00',
+        ),
+        isTrue,
+      );
+      expect(
+        E2eScenario.hasHealthyBypassList(
+          'Liste anti-contournement : 9999 domaines, du 22/12/2026 10:00:00',
+        ),
+        isFalse,
+      );
+      expect(
+        E2eScenario.hasHealthyBypassList(
+          'Liste anti-contournement : 15458 domaines, du 22/12/2026 10:00:00 '
+          '— ATTENTION : téléchargement échoué',
+        ),
+        isFalse,
+      );
+      expect(
+        E2eScenario.hasHealthyBypassList('Liste anti-contournement : absente'),
+        isFalse,
+      );
     });
   });
 

@@ -102,7 +102,7 @@ void main() {
     expect(requests.single.uri.path, '/v1/blocks/a%20b');
   });
 
-  test('lock, exit and fallback use their endpoints', () async {
+  test('lock, exit and VPN use their endpoints', () async {
     final api = client();
     replyBody = view(
       testBlock(lock: lockUntil(engineNow.add(const Duration(hours: 1)))),
@@ -120,20 +120,29 @@ void main() {
     );
     replyBody = ExitChallengeStarted(challengeImage()).toJson();
     final exit = await api.startExit('youtube');
-    final fallback = await api.startFallback();
+    replyBody = VpnView(
+      current: VpnChoice.of('surfshark'),
+      pending: null,
+      choices: [VpnChoice.of(kNoVpnId)],
+    ).toJson();
+    final vpn = await api.vpn();
+    await api.setVpn(const SetVpnRequest('mullvad'));
+    await api.cancelVpnChange();
     replyBody = null;
     replyStatus = 204;
     await api.cancelExit('youtube');
 
     expect(exit, isA<ExitChallengeStarted>());
-    expect(fallback, isA<ExitChallengeStarted>());
+    expect(vpn.current.id, 'surfshark');
     expect(
       [for (final r in requests) '${r.method} ${r.uri.path}'],
       [
         'POST /v1/blocks/youtube/lock',
         'PATCH /v1/blocks/youtube/lock',
         'POST /v1/blocks/youtube/exit',
-        'POST /v1/fallback',
+        'GET /v1/vpn',
+        'PUT /v1/vpn',
+        'DELETE /v1/vpn',
         'DELETE /v1/blocks/youtube/exit',
       ],
     );

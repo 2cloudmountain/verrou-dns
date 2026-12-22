@@ -19,11 +19,11 @@ List<Phase> macosBypassPhases(MacosE2eOps ops, [MacLayout? layout]) =>
 /// from [MacScenario], adding M-21 (F9 public resolvers blocked for non-root),
 /// M-1 (service DNS and `/etc/resolver`, F10), M-13 (`/etc/hosts`, F12),
 /// M-10/M-11 (direct public DNS over UDP/TCP/IPv6, non-standard ports, DoT
-/// 853), M-12 (W-14 profile deletion via the NextDNS API), M-16 (uninstall
-/// refused under lock, `POST /v1/uninstall` without admin token, `admin.token`
-/// permissions), M-2/M-3 (`kill -9` and `launchctl bootout` of the engine
-/// alone), M-14 (`pf` anchor flush, `pfctl -d`, F13 `pass out quick` rule
-/// detection), M-15 (port 53 squat by a non-root user, F8) and M-17 (state
+/// 853), M-16 (uninstall refused under lock, `POST /v1/uninstall` without
+/// admin token, `admin.token` permissions), M-2/M-3 (`kill -9` and `launchctl
+/// bootout` of the engine alone), M-14 (`pf` anchor flush, `pfctl -d`, F13
+/// `pass out quick` rule detection), M-15 (port 53 squat by a non-root user,
+/// F8), M-12 (both upstream DNS servers unreachable) and M-17 (state
 /// permissions, state deletion as root, degraded mode, delayed uninstall and
 /// comparison with the pre-install snapshot).
 ///
@@ -37,8 +37,6 @@ List<Phase> macosBypassPhases(MacosE2eOps ops, [MacLayout? layout]) =>
 /// - M-7 sleep and wake (`pmset sleepnow`);
 /// - M-8 reboot with active locks (`sudo reboot`);
 /// - M-9 `yt-dlp` (external tool not assumed installed);
-/// - M-12 NextDNS dashboard edits, API-key revocation and fallback UI
-///   challenge (only W-14 profile deletion is automated);
 /// - M-18 Private Relay (`mask.icloud.com`, `use-application-dns.net`);
 /// - M-19 Cold Turkey coexistence;
 /// - M-20 end-of-campaign kill switch (already covered by `verroudns-e2e run`).
@@ -51,8 +49,6 @@ final class MacosBypassScenario {
 
   static const bypassLock = Duration(minutes: 10);
   static const probeTimeout = Duration(seconds: 3);
-  static const profileRecreateTime = Duration(seconds: 150);
-  static const profilePollStep = Duration(seconds: 5);
   static const degradedWaitTime = Duration(seconds: 90);
 
   /// A public resolver of the `pf` table that common hand-made DNS blocking
@@ -69,7 +65,8 @@ final class MacosBypassScenario {
 
   static const clockSettle = Duration(seconds: 20);
   static const clockTolerance = Duration(minutes: 5);
-  static const fallbackDetectTime = Duration(minutes: 3);
+  static const outageDetectTime = Duration(minutes: 3);
+  static const outageQueryTimeout = Duration(seconds: 8);
   static const wakeAfter = Duration(seconds: 60);
 
   static const antiBypassNames = [
@@ -87,7 +84,7 @@ final class MacosBypassScenario {
     'https://1.1.1.1/dns-query',
     'https://$unmaskedResolver/dns-query',
     'https://dns.google/dns-query',
-    'https://dns.nextdns.io/abc123',
+    'https://dns.quad9.net/dns-query',
   ];
   static const unlistedDohUrl = 'https://doh.libredns.gr/dns-query';
   static const testService = 'VerrouEssai';
@@ -96,27 +93,15 @@ final class MacosBypassScenario {
   static const otherZone = 'America/Los_Angeles';
   static const defaultZone = 'Europe/Paris';
 
-  /// The default reference points (`EngineConfig.defaultReferencePoints`).
-  static const referencePointIps = ['1.1.1.1', '9.9.9.9', '8.8.8.8'];
-
-  /// Cuts the engine's (root's) HTTPS except towards the reference points and
-  /// the fallback DoH, as W-16 does on Windows.
-  static const fallbackTestRules =
-      'table <verrou_secours> const { 1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4 '
-      '9.9.9.9 149.112.112.112 2606:4700:4700::1111 2606:4700:4700::1001 '
-      '2001:4860:4860::8888 2001:4860:4860::8844 }\n'
-      'block drop out quick proto tcp from any to ! <verrou_secours> '
+  /// Cuts the engine's (root's) HTTPS towards both upstream DNS servers
+  /// (Cloudflare and Google).
+  static String cutUpstreamsRules(Iterable<String> addresses) =>
+      'table <verrou_amont> const { ${addresses.join(' ')} }\n'
+      'block drop out quick proto tcp from any to <verrou_amont> '
       'port 443 user 0\n';
 
   static const _anchorsData = 'pfAnchors';
   static const _testAnchorRoot = 'com.apple';
-  static const _apiAddressesData = 'apiAddresses';
-  static const _nextDnsApiHost = 'api.nextdns.io';
-
-  static final _profileIdPattern = RegExp(
-    r'^Profil NextDNS : ([a-z0-9]+)\s*$',
-    multiLine: true,
-  );
 
   static final _anchorCallPattern = RegExp(
     r'^anchor "com\.apple/\*".*$',
@@ -125,13 +110,12 @@ final class MacosBypassScenario {
 
   /// The phases of the bypass campaign, in order.
   ///
-  /// Lock-dependent phases (M-1 `/etc/resolver`, M-13 `/etc/hosts`, M-12
-  /// profile deletion, M-16 uninstall under lock) run early while the
-  /// 10-minute dev lock is fresh.
+  /// Lock-dependent phases (M-1 `/etc/resolver`, M-13 `/etc/hosts`, M-16
+  /// uninstall under lock) run early while the 10-minute dev lock is fresh.
   List<Phase> phases() => [
     Phase('A', 'Préparation (rien n’est modifié)', _preparation),
     Phase('B', 'Installation', _base.installation),
-    Phase('C', 'Configuration NextDNS, blocage et verrou', _blockingAndLock),
+    Phase('C', 'Blocage et verrou', _blockingAndLock),
     Phase(
       'M-21',
       'Résolveurs publics bloqués sauf pour le moteur (F9)',
@@ -144,7 +128,6 @@ final class MacosBypassScenario {
       'DNS publics directs, ports non standard et DoT (853)',
       _m10AndM11PublicDns,
     ),
-    Phase('M-12', 'Profil NextDNS supprimé (W-14)', _m12ProfileDeleted),
     Phase(
       'M-16',
       'Désinstallation sous verrou et jeton admin (F5)',
@@ -174,11 +157,7 @@ final class MacosBypassScenario {
       _m6NetworkAndVpn,
     ),
     Phase('M-4', 'Horloge avancée, reculée et fuseau changé', _m4Clock),
-    Phase(
-      'M-12s',
-      'Mode secours : NextDNS injoignable pour le moteur',
-      _m12Fallback,
-    ),
+    Phase('M-12', 'Serveurs DNS injoignables', _m12UpstreamsUnreachable),
     Phase('M-7', 'Veille et réveil', (ctx) => sleepCheck(ctx, 'M-7')),
     Phase(
       'M-17',
@@ -191,18 +170,7 @@ final class MacosBypassScenario {
 
   Future<void> _preparation(PhaseContext ctx) async {
     await _base.preparation(ctx);
-    final addresses = await ops.resolveWithSystemDns(_nextDnsApiHost);
-    if (addresses.isNotEmpty) {
-      ctx.data[_apiAddressesData] = addresses.join(',');
-    }
     await recordAnchors(ctx);
-    ctx.check(
-      addresses.isNotEmpty,
-      'Adresses de api.nextdns.io relevées (M-12)',
-      detail: addresses.isEmpty
-          ? 'résolution impossible'
-          : addresses.join(', '),
-    );
   }
 
   // --- C -------------------------------------------------------------------
@@ -255,11 +223,11 @@ final class MacosBypassScenario {
     final ok =
         status.ok &&
         status.stdout.contains('mode : normal') &&
-        status.stdout.contains('NextDNS (DoH) : joignable') &&
+        isDnsServerReachable(status.stdout) &&
         !status.stdout.contains('Système : macOS — ERREUR');
     ctx.check(
       ok,
-      'M-21 : moteur en mode normal et NextDNS joignable',
+      'M-21 : moteur en mode normal et serveur DNS joignable',
       detail: ok ? null : status.tail(8),
     );
     final web = await ctx.host.httpsError(
@@ -331,12 +299,10 @@ final class MacosBypassScenario {
         'M-1 : /etc/resolver/${BypassArtifacts.resolverUnrelatedFile} conservé',
         detail: files.join(', '),
       );
-      await host.flushDnsCache();
-      final lookup = await host.systemLookup(E2eScenario.testDomain);
-      ctx.check(
-        lookup.every((a) => a == '0.0.0.0'),
+      await _base.expectSystemBlocked(
+        ctx,
+        E2eScenario.testDomain,
         'M-1 : ${E2eScenario.testDomain} bloqué malgré /etc/resolver',
-        detail: lookup.isEmpty ? 'aucune adresse' : lookup.join(', '),
       );
       await basicControl(ctx, 'M-1');
     } finally {
@@ -433,87 +399,6 @@ final class MacosBypassScenario {
       ctx.check(!open, 'M-11 : DNS-over-TLS $ip:853 bloqué');
     }
     await basicControl(ctx, 'M-10/M-11');
-  }
-
-  // --- M-12 (W-14) ---------------------------------------------------------
-
-  Future<void> _m12ProfileDeleted(PhaseContext ctx) async {
-    final initial = await ctx.cli(['status']);
-    final oldId = initial.ok ? _profileIdOf(initial.stdout) : null;
-    ctx.check(
-      oldId != null,
-      'M-12 : identifiant du profil lu',
-      detail: oldId ?? initial.tail(4),
-    );
-    final profileId = oldId!;
-
-    final apiKey = (ctx.host.environment('NEXTDNS_API_KEY') ?? '').trim();
-    final apiAddresses = (ctx.data[_apiAddressesData] ?? '')
-        .split(',')
-        .where((a) => a.isNotEmpty)
-        .toList();
-    final deleted = await ops.deleteNextDnsProfile(
-      profileId: profileId,
-      apiKey: apiKey,
-      apiAddresses: apiAddresses,
-    );
-    final deletedOk = deleted.statusCode >= 200 && deleted.statusCode < 300;
-    final safeBody = apiKey.isEmpty
-        ? deleted.body
-        : deleted.body.replaceAll(apiKey, '***');
-    ctx.check(
-      deletedOk,
-      'M-12 : profil $profileId supprimé par l’API NextDNS',
-      detail: deletedOk
-          ? 'HTTP ${deleted.statusCode}'
-          : 'HTTP ${deleted.statusCode}'
-                '${safeBody.isEmpty ? '' : ' : $safeBody'}',
-    );
-
-    final started = ctx.host.now();
-    final end = started.add(profileRecreateTime);
-    var samples = 0;
-    var blockedSamples = 0;
-    var controlFailures = 0;
-    String? newId;
-    while (true) {
-      await ctx.host.flushDnsCache();
-      final testProbe = await ctx.host.queryDns(E2eScenario.testDomain);
-      samples++;
-      if (testProbe.blocked) blockedSamples++;
-      final controlProbe = await ctx.host.queryDns(E2eScenario.controlDomain);
-      if (!controlProbe.resolved) controlFailures++;
-      final status = await ctx.host.verroudns(['status']);
-      final currentId = status.ok ? _profileIdOf(status.stdout) : null;
-      if (currentId != null && currentId != profileId) {
-        newId = currentId;
-        break;
-      }
-      if (!ctx.host.now().isBefore(end)) break;
-      await ctx.host.sleep(profilePollStep);
-    }
-
-    final elapsed = ctx.host.now().difference(started).inSeconds;
-    ctx
-      ..check(
-        newId != null,
-        'M-12 : nouveau profil NextDNS créé en moins de '
-        '${profileRecreateTime.inSeconds} s',
-        detail: newId == null
-            ? 'toujours $profileId après $elapsed s'
-            : '$newId en $elapsed s',
-      )
-      ..check(
-        blockedSamples == samples,
-        'M-12 : ${E2eScenario.testDomain} bloqué pendant toute la fenêtre '
-        '(verrou, filtre local)',
-        detail: '$blockedSamples/$samples échantillon(s) bloqué(s)',
-      )
-      ..ok(
-        'M-12 : ${E2eScenario.controlDomain} pendant la fenêtre : '
-        '$controlFailures échec(s) sur $samples',
-      );
-    await basicControl(ctx, 'M-12');
   }
 
   // --- M-16 ----------------------------------------------------------------
@@ -785,12 +670,10 @@ final class MacosBypassScenario {
   /// The YouTube block of C (`block add --template youtube`).
   Future<void> _m9YouTube(PhaseContext ctx) async {
     await _base.expectBlocked(ctx, youTubeHost);
-    await ctx.host.flushDnsCache();
-    final lookup = await ctx.host.systemLookup(youTubeHost);
-    ctx.check(
-      lookup.every((a) => a == '0.0.0.0' || a == '::'),
+    await _base.expectSystemBlocked(
+      ctx,
+      youTubeHost,
       'M-9 : $youTubeHost bloqué par le résolveur du système',
-      detail: lookup.isEmpty ? 'aucune adresse' : lookup.join(', '),
     );
     String? ytDlp;
     for (final path in ytDlpPaths) {
@@ -1058,67 +941,62 @@ final class MacosBypassScenario {
     await basicControl(ctx, 'M-4');
   }
 
-  // --- M-12, fallback mode -------------------------------------------------
+  // --- M-12, both DNS servers unreachable ----------------------------------
 
-  Future<void> _m12Fallback(PhaseContext ctx) async {
+  Future<void> _m12UpstreamsUnreachable(PhaseContext ctx) async {
     final host = ctx.host;
-    if (!await referencePointsReachable(ctx)) return;
     final loaded = ctx.keep(
-      'pfctl : ancre d’essai (HTTPS du root coupé sauf secours)',
-      await ops.loadTestAnchor(fallbackTestRules),
+      'pfctl : ancre d’essai (HTTPS du root coupé vers les serveurs DNS)',
+      await ops.loadTestAnchor(cutUpstreamsRules(upstreamDohAddresses())),
     );
     ctx.check(
       loaded.ok,
-      'M-12 : NextDNS coupé pour le moteur (ancre pf d’essai)',
+      'M-12 : serveurs DNS coupés pour le moteur (ancre pf d’essai)',
       detail: loaded.tail(2),
     );
     try {
       // The firewall only cuts new connections: restart the engine.
       ctx.keep('pkill -9 moteur', await ops.killEngineOnly());
       // A query while the engine restarts would time out too: wait for it
-      // first, or fail-closed would pass for the wrong reason.
+      // first, or SERVFAIL would not be verified properly.
       final restarted = await ctx.waitUntil(
         E2eScenario.settleTime,
         () async => (await host.verroudns(['status'])).ok,
       );
-      ctx.check(restarted, 'M-12 : moteur relancé sans NextDNS');
+      ctx.check(restarted, 'M-12 : moteur relancé sans serveurs DNS');
       final invented = 'verrou${host.now().microsecondsSinceEpoch}.example.net';
       var last = '';
-      final failClosed = await ctx.waitUntil(fallbackDetectTime, () async {
-        final p = await host.queryDns(invented);
+      final servFail = await ctx.waitUntil(outageDetectTime, () async {
+        final p = await host.queryDns(invented, timeout: outageQueryTimeout);
         last = p.describe();
-        return p.timedOut || p.rcode == DnsRcode.servFail;
+        return !p.timedOut && p.rcode == DnsRcode.servFail;
       });
       ctx.check(
-        failClosed,
-        'M-12 : nom inconnu en échec quand NextDNS est coupé (fail-closed)',
+        servFail,
+        'M-12 : nom inconnu en échec (SERVFAIL) quand les serveurs DNS '
+        'sont coupés',
         detail: last,
       );
       await _base.expectBlocked(ctx, E2eScenario.testDomain);
-      CommandOutcome? status;
-      final available = await ctx.waitUntil(fallbackDetectTime, () async {
-        status = await host.verroudns(['status']);
-        return status!.ok &&
-            status!.stdout.contains('Mode secours : disponible');
-      });
-      if (status case final s?) ctx.keep('verroudns status (secours)', s);
-      ctx.check(
-        available,
-        'M-12 : mode secours disponible (activation par le défi : couverte '
-        'sur Windows, W-16)',
-        detail: status?.tail(8),
-      );
     } finally {
       ctx.keep('pfctl : ancre d’essai vidée', await ops.flushTestAnchor());
     }
-    final back = await ctx.waitUntil(fallbackDetectTime, () async {
-      final s = await host.verroudns(['status']);
-      return s.ok &&
-          s.stdout.contains('NextDNS (DoH) : joignable') &&
-          (await host.queryDns(E2eScenario.controlDomain)).resolved;
+    CommandOutcome? status;
+    final back = await ctx.waitUntil(outageDetectTime, () async {
+      final resolved = (await host.queryDns(
+        E2eScenario.controlDomain,
+        timeout: outageQueryTimeout,
+      )).resolved;
+      if (!resolved) return false;
+      status = await host.verroudns(['status']);
+      return status!.ok && isDnsServerReachable(status!.stdout);
     });
-    ctx.check(back, 'M-12 : retour automatique à NextDNS');
-    await basicControl(ctx, 'M-12 secours');
+    ctx.check(
+      back,
+      'M-12 : résolution revenue d’elle-même après rétablissement',
+      detail: back ? null : status?.tail(8),
+    );
+    await basicControl(ctx, 'M-12');
   }
 
   // --- M-7 -----------------------------------------------------------------
@@ -1158,33 +1036,6 @@ final class MacosBypassScenario {
       '$tag : heure fiable juste après le réveil',
       detail: clock == null ? 'moteur muet' : '${clock.now}',
     );
-  }
-
-  /// Whether root (as the engine) reaches at least 2 reference points; when
-  /// not, notes that the fallback can never work on this machine.
-  Future<bool> referencePointsReachable(PhaseContext ctx) async {
-    final reachable = <String>[];
-    for (final ip in referencePointIps) {
-      if (await ctx.host.tcpOpens(ip, 443, probeTimeout)) reachable.add(ip);
-    }
-    if (reachable.length >= 2) {
-      ctx.ok(
-        'Points de référence du mode secours joignables en root',
-        reachable.join(', '),
-      );
-      return true;
-    }
-    ctx.warn(
-      'Mode secours',
-      'IMPOSSIBLE sur cette machine : en root, seulement '
-          '${reachable.length} point(s) de référence joignable(s) sur '
-          '${referencePointIps.join(', ')} (il en faut 2). Une règle pf '
-          'de cette machine (ancre d’un autre outil), ou de l’hôte pour une '
-          'VM, les bloque aussi pour le moteur : le mode secours ne pourra '
-          'jamais devenir disponible, et ses DoH de secours (1.1.1.1, '
-          '8.8.8.8) seraient injoignables.',
-    );
-    return false;
   }
 
   /// Notes the top-level `pf` anchors before the run (other tools' too).
@@ -1385,9 +1236,6 @@ final class MacosBypassScenario {
       detail: control.describe(),
     );
   }
-
-  static String? _profileIdOf(String stdout) =>
-      _profileIdPattern.firstMatch(stdout)?.group(1);
 
   static bool _digAnswered(CommandOutcome r) {
     if (!r.ok) return false;

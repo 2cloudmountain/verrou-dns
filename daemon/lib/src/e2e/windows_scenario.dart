@@ -45,9 +45,6 @@ final class WindowsScenario extends E2eScenario {
   String get guardian => layout.guardianService;
   String get udpRule => '${layout.baseName}-DNS-UDP';
 
-  @override
-  String get apiKeyFileName => 'api_key.dpapi';
-
   /// Expected policy values, as the snapshot shows them.
   static const expectedPolicies = {
     'Chrome DnsOverHttpsMode': 'off',
@@ -93,10 +90,6 @@ final class WindowsScenario extends E2eScenario {
         detail: host.companionFilesPresent
             ? null
             : r'build\WinSW-x64.exe absent (third_party/winsw/README.md)',
-      )
-      ..check(
-        (host.environment('NEXTDNS_API_KEY') ?? '').trim().isNotEmpty,
-        'Variable NEXTDNS_API_KEY définie',
       )
       ..check(
         !host.killSwitchExists,
@@ -167,6 +160,7 @@ final class WindowsScenario extends E2eScenario {
       'status répond',
       detail: status.ok ? null : status.tail(),
     );
+    await expectBypassListReady(ctx, initial: status);
     final web = await ctx.host.httpsError('https://$controlDomain');
     ctx.check(
       web == null,

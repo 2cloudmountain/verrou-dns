@@ -1,7 +1,6 @@
 import 'package:verroudns_core/src/errors.dart';
 
-/// Domain name rules. A blocked domain covers all its subdomains, like the
-/// NextDNS denylist.
+/// Domain name rules. A blocked domain covers all its subdomains.
 abstract final class Domains {
   static final _label = RegExp(r'^[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?$');
   static final _numeric = RegExp(r'^[0-9]+$');

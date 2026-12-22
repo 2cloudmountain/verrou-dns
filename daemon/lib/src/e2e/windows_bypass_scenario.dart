@@ -24,11 +24,10 @@ List<Phase> windowsBypassPhases(WindowsE2eOps ops, [WindowsLayout? layout]) =>
 ///
 /// Reuses preparation (A), installation (B), blocking (C) and uninstallation
 /// from [WindowsScenario], adding W-1, W-4 (registry key ACL and `Start`),
-/// W-11, W-12, W-14, W-17..W-24 (including `takeown` and state deletion as
+/// W-11, W-12, W-17..W-24 (including `takeown` and state deletion as
 /// SYSTEM), W-27, W-28 and W-29. Skips what is already in `run` (W-2, W-3,
-/// W-26), what needs a reboot, GUI, VPN, phone, sleep, NextDNS dashboard
-/// changes, API-key revocation, fallback challenge, or unsafe system-clock
-/// shifts (W-5..W-10, W-13, W-15, W-16, W-25).
+/// W-26), what needs a reboot, GUI, VPN, phone, sleep, or unsafe
+/// system-clock shifts (W-5..W-10, W-13, W-15, W-25).
 final class WindowsBypassScenario {
   WindowsBypassScenario(this.ops, this.layout)
     : _base = WindowsScenario(ops, layout);
@@ -42,17 +41,7 @@ final class WindowsBypassScenario {
 
   /// `ServiceGuard` hashes and repairs files every 60 s (`filesEvery = 12`).
   static const fileRepairTime = Duration(seconds: 90);
-  static const profileRecreateTime = Duration(seconds: 150);
-  static const profilePollStep = Duration(seconds: 5);
   static const degradedWaitTime = Duration(seconds: 90);
-
-  static const _apiAddressesData = 'apiAddresses';
-  static const _nextDnsApiHost = 'api.nextdns.io';
-
-  static final _profileIdPattern = RegExp(
-    r'^Profil NextDNS : ([a-z0-9]+)\s*$',
-    multiLine: true,
-  );
 
   String get _udpRule => '${layout.baseName}-DNS-UDP';
   String get _tcpRule => '${layout.baseName}-DNS-TCP';
@@ -60,12 +49,12 @@ final class WindowsBypassScenario {
 
   /// The phases of the bypass campaign, in order.
   ///
-  /// Lock-dependent phases (W-17, W-18, W-14, W-23) run early while the
-  /// 10-minute dev lock is fresh.
+  /// Lock-dependent phases (W-17, W-18, W-23) run early while the 10-minute
+  /// dev lock is fresh.
   List<Phase> phases() => [
-    Phase('A', 'Préparation (rien n’est modifié)', _preparation),
+    Phase('A', 'Préparation (rien n’est modifié)', _base.preparation),
     Phase('B', 'Installation', _base.installation),
-    Phase('C', 'Configuration NextDNS, blocage et verrou', _blockingAndLock),
+    Phase('C', 'Blocage et verrou', _blockingAndLock),
     Phase(
       'W-27',
       'Résolveurs publics bloqués sauf pour le moteur',
@@ -75,7 +64,6 @@ final class WindowsBypassScenario {
     Phase('W-11/12', 'DNS publics directs et DoT (853)', _w11AndW12PublicDns),
     Phase('W-17', 'Fichier hosts (F12)', _w17Hosts),
     Phase('W-18', 'Table NRPT (F10)', _w18Nrpt),
-    Phase('W-14', 'Profil NextDNS supprimé', _w14ProfileDeleted),
     Phase(
       'W-23/24/28',
       'Désinstallation sous verrou, jetons et droits',
@@ -98,23 +86,6 @@ final class WindowsBypassScenario {
       _w24StateAndUninstall,
     ),
   ];
-
-  // --- A -------------------------------------------------------------------
-
-  Future<void> _preparation(PhaseContext ctx) async {
-    await _base.preparation(ctx);
-    final addresses = await ops.resolveWithSystemDns(_nextDnsApiHost);
-    if (addresses.isNotEmpty) {
-      ctx.data[_apiAddressesData] = addresses.join(',');
-    }
-    ctx.check(
-      addresses.isNotEmpty,
-      'Adresses de api.nextdns.io relevées (W-14)',
-      detail: addresses.isEmpty
-          ? 'résolution impossible'
-          : addresses.join(', '),
-    );
-  }
 
   // --- C -------------------------------------------------------------------
 
@@ -139,11 +110,11 @@ final class WindowsBypassScenario {
     final ok =
         status.ok &&
         status.stdout.contains('mode : normal') &&
-        status.stdout.contains('NextDNS (DoH) : joignable') &&
+        isDnsServerReachable(status.stdout) &&
         !status.stdout.contains('Système : Windows — ERREUR');
     ctx.check(
       ok,
-      'W-27 : moteur en mode normal et NextDNS joignable',
+      'W-27 : moteur en mode normal et serveur DNS joignable',
       detail: ok ? null : status.tail(8),
     );
     final web = await host.httpsError('https://${E2eScenario.controlDomain}');
@@ -294,87 +265,6 @@ final class WindowsBypassScenario {
       await ops.removeNrptRules(BypassArtifacts.nrptNamespaces);
       await ctx.host.flushDnsCache();
     }
-  }
-
-  // --- W-14 ----------------------------------------------------------------
-
-  Future<void> _w14ProfileDeleted(PhaseContext ctx) async {
-    final initial = await ctx.cli(['status']);
-    final oldId = initial.ok ? _profileIdOf(initial.stdout) : null;
-    ctx.check(
-      oldId != null,
-      'W-14 : identifiant du profil lu',
-      detail: oldId ?? initial.tail(4),
-    );
-    final profileId = oldId!;
-
-    final apiKey = (ctx.host.environment('NEXTDNS_API_KEY') ?? '').trim();
-    final apiAddresses = (ctx.data[_apiAddressesData] ?? '')
-        .split(',')
-        .where((a) => a.isNotEmpty)
-        .toList();
-    final deleted = await ops.deleteNextDnsProfile(
-      profileId: profileId,
-      apiKey: apiKey,
-      apiAddresses: apiAddresses,
-    );
-    final deletedOk = deleted.statusCode >= 200 && deleted.statusCode < 300;
-    final safeBody = apiKey.isEmpty
-        ? deleted.body
-        : deleted.body.replaceAll(apiKey, '***');
-    ctx.check(
-      deletedOk,
-      'W-14 : profil $profileId supprimé par l’API NextDNS',
-      detail: deletedOk
-          ? 'HTTP ${deleted.statusCode}'
-          : 'HTTP ${deleted.statusCode}'
-                '${safeBody.isEmpty ? '' : ' : $safeBody'}',
-    );
-
-    final started = ctx.host.now();
-    final end = started.add(profileRecreateTime);
-    var samples = 0;
-    var blockedSamples = 0;
-    var controlFailures = 0;
-    String? newId;
-    while (true) {
-      await ctx.host.flushDnsCache();
-      final testProbe = await ctx.host.queryDns(E2eScenario.testDomain);
-      samples++;
-      if (testProbe.blocked) blockedSamples++;
-      final controlProbe = await ctx.host.queryDns(E2eScenario.controlDomain);
-      if (!controlProbe.resolved) controlFailures++;
-      final status = await ctx.host.verroudns(['status']);
-      final currentId = status.ok ? _profileIdOf(status.stdout) : null;
-      if (currentId != null && currentId != profileId) {
-        newId = currentId;
-        break;
-      }
-      if (!ctx.host.now().isBefore(end)) break;
-      await ctx.host.sleep(profilePollStep);
-    }
-
-    final elapsed = ctx.host.now().difference(started).inSeconds;
-    ctx
-      ..check(
-        newId != null,
-        'W-14 : nouveau profil NextDNS créé en moins de '
-        '${profileRecreateTime.inSeconds} s',
-        detail: newId == null
-            ? 'toujours $profileId après $elapsed s'
-            : '$newId en $elapsed s',
-      )
-      ..check(
-        blockedSamples == samples,
-        'W-14 : ${E2eScenario.testDomain} bloqué pendant toute la fenêtre '
-        '(verrou, filtre local)',
-        detail: '$blockedSamples/$samples échantillon(s) bloqué(s)',
-      )
-      ..ok(
-        'W-14 : ${E2eScenario.controlDomain} pendant la fenêtre : '
-        '$controlFailures échec(s) sur $samples',
-      );
-    await _basicControl(ctx, 'W-14');
   }
 
   // --- W-23, W-24 & W-28 ---------------------------------------------------
@@ -839,9 +729,6 @@ final class WindowsBypassScenario {
       detail: control.describe(),
     );
   }
-
-  static String? _profileIdOf(String stdout) =>
-      _profileIdPattern.firstMatch(stdout)?.group(1);
 
   static bool _isRestrictedServiceKeySddl(String? sddl) =>
       sddl != null &&

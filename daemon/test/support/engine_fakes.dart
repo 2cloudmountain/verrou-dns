@@ -34,100 +34,24 @@ final class FakeMonotonicClock implements MonotonicClock {
   }
 }
 
-/// NextDNS API stand-in: records the desired denylists it receives.
-final class FakeGateway implements NextDnsGateway {
-  FakeGateway({this.validKey = 'good-key'});
-
-  final String validKey;
-  String? apiKey;
-  final List<Map<String, bool>> syncs = [];
-  final List<String?> syncedProfileIds = [];
-
-  /// Profile id returned by [sync] when called without one.
-  String createdProfileId = 'prof1';
-
-  /// Thrown by [sync] and [verifyKey] when set.
-  NextDnsException? failure;
-
-  /// Thrown by [verifyKey] when set: an unexpected error, not a NextDNS one.
-  Error? crash;
-  bool probeResult = true;
-  List<String> apiAddresses = const [];
-
-  @override
-  bool get hasApiKey => apiKey != null;
-
-  @override
-  void useApiKey(String? apiKey) => this.apiKey = apiKey;
-
-  @override
-  Future<void> verifyKey(String apiKey) async {
-    if (crash case final crash?) throw crash;
-    if (failure case final failure?) throw failure;
-    if (apiKey != validKey) throw NextDnsAccessDenied('bad key');
-  }
-
-  @override
-  Future<SyncOutcome> sync({
-    required String? profileId,
-    required Map<String, bool> desired,
-  }) async {
-    syncedProfileIds.add(profileId);
-    if (failure case final failure?) throw failure;
-    syncs.add(Map.of(desired));
-    return SyncOutcome(
-      profileId: profileId ?? createdProfileId,
-      created: profileId == null,
-      applied: const [],
-      stale: const [],
-    );
-  }
-
-  @override
-  Future<bool> probe() async => probeResult;
-
-  @override
-  void useApiAddresses(List<String> addresses) => apiAddresses = addresses;
-
-  @override
-  void close() {}
-}
-
 /// Local DNS stand-in: records what the engine asks.
 final class FakeDns implements DnsControl {
-  String? profileId;
-  bool profileSet = false;
   Set<String>? filter;
   Set<String>? bypassFilter;
   int cacheClears = 0;
   int connectionResets = 0;
-  String? fallbackLabel;
-  bool nextDnsAnswers = true;
-  int referencePointsReachable = 0;
-  Map<String, List<String>> resolved = {
-    'dns.nextdns.io': ['192.0.2.1'],
-    'api.nextdns.io': ['192.0.2.2'],
-  };
-  List<String> nextDnsAddresses = const [];
+
+  /// Whether a DNS server answers.
+  bool serversAnswer = true;
+
+  /// Names let through whatever the filters say (a broken filter).
+  final leaks = <String>{};
 
   /// Set by the harness: where probe results are reported.
   void Function({required bool ok})? onResult;
 
   @override
-  String get upstreamLabel => fallbackLabel ?? 'NextDNS';
-
-  @override
-  void setNextDnsProfile(String? profileId) {
-    this.profileId = profileId;
-    profileSet = true;
-  }
-
-  @override
-  Future<String> useFallback(List<DohEndpoint> endpoints) async =>
-      fallbackLabel = endpoints.first.label;
-
-  @override
-  void leaveFallback() => fallbackLabel = null;
+  String upstreamLabel = 'Cloudflare';
 
   @override
   void setLocalFilter(Set<String>? domains) =>
@@ -137,29 +61,25 @@ final class FakeDns implements DnsControl {
   void setBypassFilter(Set<String>? domains) => bypassFilter = domains;
 
   @override
+  bool blocks(String domain) =>
+      !leaks.contains(domain) &&
+      DomainSetFilter({
+        ...builtInAntiBypassList().domains,
+        ...?filter,
+        ...?bypassFilter,
+      }).blocks(domain);
+
+  @override
   void clearCache() => cacheClears++;
 
   @override
   void resetConnections() => connectionResets++;
 
   @override
-  Future<bool> probeNextDns() async {
-    onResult?.call(ok: nextDnsAnswers);
-    return nextDnsAnswers;
+  Future<bool> probe() async {
+    onResult?.call(ok: serversAnswer);
+    return serversAnswer;
   }
-
-  @override
-  Future<int> probeReferencePoints(List<ReferencePoint> points) async =>
-      referencePointsReachable;
-
-  @override
-  Future<Map<String, List<String>>> resolveViaNextDns(
-    List<String> hosts,
-  ) async => {for (final host in hosts) host: resolved[host] ?? const []};
-
-  @override
-  void useNextDnsAddresses(List<String> addresses) =>
-      nextDnsAddresses = addresses;
 
   @override
   Future<void> close() async {}
@@ -182,15 +102,13 @@ final class EngineHarness {
     required this.limits,
     required this.timings,
     required this.killSwitch,
-    required String? apiKey,
     this.degraded,
     this.uninstaller,
     this.systemOverride,
     this.trustedTimeProbe,
     this.updates,
     this.bypassSource,
-  }) : paths = DataPaths(dir),
-       secrets = MemorySecretStore(apiKey) {
+  }) : paths = DataPaths(dir) {
     stateCopy = StateCopy(
       Directory('${dir.path}/second-folder'),
       protect: (_) async {
@@ -203,7 +121,6 @@ final class EngineHarness {
 
   static Future<EngineHarness> create({
     EngineState? state,
-    String? apiKey,
     bool trustedTime = true,
     LockLimits limits = LockLimits.dev,
     EngineTimings timings = EngineTimings.dev,
@@ -221,7 +138,6 @@ final class EngineHarness {
       limits: limits,
       timings: timings,
       killSwitch: killSwitch,
-      apiKey: apiKey,
       degraded: degraded
           ? DegradedMode(
               store: DegradedSinceStore(DataPaths(dir).degradedSince),
@@ -242,7 +158,6 @@ final class EngineHarness {
   final DataPaths paths;
   final systemClock = FakeSystemClock(monday(10));
   final monotonic = FakeMonotonicClock();
-  final gateway = FakeGateway();
   final dns = FakeDns();
   final system = DryRunSystemAdapter();
 
@@ -260,7 +175,6 @@ final class EngineHarness {
 
   /// The engine gets a list manager on this source when given.
   final FakeBypassListSource? bypassSource;
-  final MemorySecretStore secrets;
   late StateStore store;
 
   /// The spare copy of the state, and whether its folder can be protected.
@@ -277,9 +191,7 @@ final class EngineHarness {
       clock: clock,
       monotonic: monotonic,
       system: systemOverride ?? system,
-      nextDns: gateway,
       dns: dns,
-      secrets: secrets,
       config: EngineConfig.defaults(timings: timings),
       blocks: BlockService(limits: limits, templates: testTemplates),
       challenges: ChallengeManager(
@@ -291,9 +203,8 @@ final class EngineHarness {
           minTimePerCharacter: Duration.zero,
         ),
       ),
-      bootstrapStore: BootstrapStore(paths.bootstrap),
       killSwitch: killSwitch,
-      profileStore: ProfileStore(paths.profile),
+      nextDnsFiles: nextDnsFiles(paths),
       degraded: degraded,
       uninstaller: uninstaller,
       updates: updates,
@@ -318,7 +229,7 @@ final class EngineHarness {
         logOnFailure(line);
       },
     );
-    dns.onResult = engine.onNextDnsResult;
+    dns.onResult = engine.onDnsResult;
     engine.events.listen(events.add);
   }
 
@@ -327,9 +238,6 @@ final class EngineHarness {
     monotonic.advance(d);
     systemClock.current = systemClock.current.add(d);
   }
-
-  /// Sets up the API key the way `POST /v1/setup` does.
-  Future<void> setUpNextDns() => engine.setup(gateway.validKey);
 
   Future<void> dispose() async {
     await engine.stop();

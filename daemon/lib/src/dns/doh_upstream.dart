@@ -230,8 +230,8 @@ final class _TransportFailure implements Exception {
   final UpstreamException upstream;
 }
 
-/// Resolves [host] (A and AAAA) through [upstream] itself, to refresh the
-/// bootstrap addresses without the system DNS (decision 004). Returns an
+/// Resolves [host] (A and AAAA) through [upstream] itself, without the
+/// system DNS (decision 004). Returns an
 /// empty list when nothing could be resolved.
 Future<List<InternetAddress>> resolveHostViaUpstream(
   DnsUpstream upstream,

@@ -92,8 +92,8 @@ final class DnsResolver {
 
   DnsUpstream get upstream => _upstream;
 
-  /// Switches to another upstream (e.g. fallback mode and back) and clears
-  /// the cache. The caller closes the previous upstream if it is done with it.
+  /// Switches to another upstream and clears the cache. The caller closes the
+  /// previous upstream if it is done with it.
   void switchUpstream(DnsUpstream upstream) {
     _upstream = upstream;
     clearCache();
@@ -116,6 +116,19 @@ final class DnsResolver {
   /// Checked after [localFilter]: a block always wins over an exception.
   FilterSource? bypassFilter;
 
+  /// Whether a query for [name] is answered as blocked, by any of the
+  /// filters.
+  bool blocks(String name) => _blockedBy(name) != null;
+
+  DnsOutcome? _blockedBy(String name) {
+    if (_antiBypass.blocks(name)) return DnsOutcome.blockedAntiBypass;
+    if (localFilter?.blocks(name) ?? false) return DnsOutcome.blockedLocally;
+    if (bypassFilter?.blocks(name) ?? false) {
+      return DnsOutcome.blockedByBypassList;
+    }
+    return null;
+  }
+
   /// Answers [message]. Returns `null` when nothing should be sent back
   /// (a response, or garbage without a usable header).
   Future<Uint8List?> resolve(Uint8List message, DnsTransport transport) =>
@@ -135,16 +148,9 @@ final class DnsResolver {
     }
     final name = query.question.name;
 
-    if (_antiBypass.blocks(name)) {
-      _emit(query.question, DnsOutcome.blockedAntiBypass);
-      return query.emptyResponse(DnsRcode.nxDomain);
-    }
-    if (localFilter?.blocks(name) ?? false) {
-      _emit(query.question, DnsOutcome.blockedLocally);
-      return query.emptyResponse(DnsRcode.nxDomain);
-    }
-    if (bypassFilter?.blocks(name) ?? false) {
-      _emit(query.question, DnsOutcome.blockedByBypassList);
+    final blocked = _blockedBy(name);
+    if (blocked != null) {
+      _emit(query.question, blocked);
       return query.emptyResponse(DnsRcode.nxDomain);
     }
 
@@ -160,11 +166,9 @@ final class DnsResolver {
       _emit(query.question, DnsOutcome.forwarded);
       return _fit(withId(response, query.id), query, transport, info);
     } on Object catch (e) {
-      // The upstream was replaced while this query was on its way (new
-      // NextDNS addresses, fallback mode): its socket may have been closed
-      // under it. Asked again once from the start, filters included, since
-      // the local filter may have changed with the upstream (CI,
-      // 2026-12-16).
+      // The upstream was replaced while this query was on its way : its
+      // socket may have been closed under it. Asked again once from the
+      // start, filters included (CI, 2026-12-16).
       if (!retried && !identical(_upstream, upstream)) {
         return await _resolve(message, transport, retried: true);
       }

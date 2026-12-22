@@ -3,9 +3,8 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:verroudns_core/verroudns_core.dart';
-import 'package:verroudns_daemon/src/dns/doh_endpoint.dart';
-import 'package:verroudns_daemon/src/engine/nextdns_gateway.dart';
-import 'package:verroudns_daemon/src/storage/bootstrap_store.dart';
+import 'package:verroudns_daemon/src/bypass/bypass_list_source.dart';
+import 'package:verroudns_daemon/src/bypass/bypass_list_store.dart';
 import 'package:verroudns_daemon/src/storage/client_token.dart';
 import 'package:verroudns_daemon/src/storage/state_store.dart';
 import 'package:verroudns_daemon/src/system/install_refused.dart';
@@ -30,7 +29,7 @@ final class InstallEnvironment {
     required this.isAdmin,
     required this.sourceExecutable,
     required this.port53Occupant,
-    required this.resolveNextDns,
+    required this.downloadBypassList,
     this.verifyWinsw = isTrustedWinsw,
   });
 
@@ -42,9 +41,8 @@ final class InstallEnvironment {
   /// `null` when 53 is free on `127.0.0.1` and `::1`, else who holds it.
   final Future<String?> Function() port53Occupant;
 
-  /// NextDNS addresses through the system DNS (decision 006 §8).
-  final Future<Map<String, List<String>>> Function(List<String> hosts)
-  resolveNextDns;
+  /// Downloads the anti-bypass list; throws when it cannot be used.
+  final Future<BypassList> Function() downloadBypassList;
   final Future<bool> Function(File file) verifyWinsw;
 
   /// `WinSW-x64.exe` next to [sourceExecutable].
@@ -89,7 +87,9 @@ final class WindowsInstaller {
   bool _dataDirLocked = false;
 
   /// Checks every prerequisite; throws [InstallRefused] with all failures.
-  Future<void> checkPrerequisites() async {
+  /// Returns the anti-bypass list, downloaded last: without it, nothing is
+  /// installed (decision 024, D12).
+  Future<BypassList> checkPrerequisites() async {
     final reasons = <String>[];
     if (!environment.isAdmin()) {
       reasons.add(
@@ -139,12 +139,25 @@ final class WindowsInstaller {
       reasons.add('Le port 53 est déjà pris sur la boucle locale : $occupant');
     }
     if (reasons.isNotEmpty) throw InstallRefused(reasons);
+    try {
+      return await environment.downloadBypassList();
+    } on Object catch (e) {
+      final reason = switch (e) {
+        BypassListDownloadException(:final message) ||
+        BypassListRefusedException(:final message) => message,
+        _ => '$e',
+      };
+      final refusal =
+          'Liste anti-contournement impossible à télécharger : $reason. '
+          'Vérifier la connexion à Internet, puis relancer.';
+      throw InstallRefused([refusal]);
+    }
   }
 
   /// Installs and starts both services. Throws [InstallRefused] before any
   /// change, or rethrows the failure of a step after undoing the others.
   Future<void> install() async {
-    await checkPrerequisites();
+    final bypassList = await checkPrerequisites();
     final undo = <(String, Future<void> Function())>[];
     final paths = layout.dataPaths;
     try {
@@ -168,18 +181,9 @@ final class WindowsInstaller {
         );
       }
 
-      _step('3/7 Adresses NextDNS par le DNS système (décision 006 §8)');
-      final resolved = await environment.resolveNextDns([
-        DohEndpoint.nextDnsHost,
-        NextDnsApiGateway.apiHost,
-      ]);
-      await BootstrapStore(paths.bootstrap).save(resolved);
-      out.writeln(
-        resolved.isEmpty
-            ? '    ATTENTION : aucune adresse trouvée ; le moteur essaiera les '
-                  'adresses anycast intégrées.'
-            : '    $resolved',
-      );
+      _step('3/7 Liste anti-contournement (bypass-list.json)');
+      await BypassListStore(paths.bypassList).save(bypassList);
+      out.writeln('    ${bypassList.domains.length} domaines');
 
       _step('4/7 Binaires dans ${layout.installDir} (et copie de secours)');
       undo.add(('binaires', () => _deleteDir(layout.installDir)));

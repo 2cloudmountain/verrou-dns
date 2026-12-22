@@ -511,6 +511,7 @@ const _allowedStatuses = {
   404,
   405,
   409,
+  410,
   503,
 };
 

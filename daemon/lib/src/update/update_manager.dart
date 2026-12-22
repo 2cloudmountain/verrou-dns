@@ -18,9 +18,9 @@ import 'package:verroudns_daemon/src/system/file_hash.dart';
 // 4. applying: the previous binary goes to `update\previous\`, the new one
 //    becomes the spare copy then the installed binary, `pending.json` is
 //    written and the engine exits to be restarted on the new binary;
-// 5. the new engine confirms once it serves (`highest.json`), or the
-//    guardian puts the previous binary back after
-//    [kUpdateValidationWindow] ([UpdateWatch]).
+// 5. the new engine confirms once it serves and filters (`highest.json`,
+//    decision 024 D9), or the guardian puts the previous binary back
+//    after [kUpdateValidationWindow] ([UpdateWatch]).
 
 /// Files of the update, under `update\` in the data directory.
 final class UpdatePaths {
@@ -98,7 +98,9 @@ final class UpdateManager {
     this.devBuild = kVerrouDev,
     this.stateSchemaVersion = EngineState.schemaVersion,
     Future<String?> Function(File file)? hashFile,
-  }) : hashFile = hashFile ?? sha256Of;
+    Stopwatch? sinceStart,
+  }) : hashFile = hashFile ?? sha256Of,
+       _sinceStart = sinceStart ?? (Stopwatch()..start());
 
   final UpdatePaths paths;
   final ReleaseInstaller installer;
@@ -116,6 +118,9 @@ final class UpdateManager {
   final bool devBuild;
   final int stateSchemaVersion;
   final Future<String?> Function(File file) hashFile;
+
+  /// Runs since this engine started.
+  final Stopwatch _sinceStart;
 
   bool _applying = false;
 
@@ -278,19 +283,47 @@ final class UpdateManager {
 
   // --- After the restart --------------------------------------------------
 
+  /// This engine was started by an update that is not confirmed yet.
+  bool get awaitsConfirmation {
+    final to = _readJson(paths.pending)?['to'];
+    try {
+      return to != null &&
+          ReleaseVersion.fromJson(asJsonMap(to, 'to')) == current;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// Too late to confirm: the guardian may be putting the previous version
+  /// back. Its own [kUpdateValidationWindow] starts between the update and
+  /// the start of this engine, hence the margin on both.
+  bool get confirmationExpired {
+    if (_sinceStart.elapsed >=
+        kUpdateValidationWindow - const Duration(seconds: 30)) {
+      return true;
+    }
+    final appliedAt = switch (_readJson(paths.pending)?['appliedAt']) {
+      final String text => DateTime.tryParse(text),
+      _ => null,
+    };
+    return appliedAt != null &&
+        wallClock().difference(appliedAt) >=
+            kUpdateValidationWindow - const Duration(seconds: 15);
+  }
+
   /// Called by the new engine once it serves. Confirms the update when it
   /// is the expected version; returns a line for the engine log, `null`
   /// when no update was pending. A degraded engine never confirms: the
   /// guardian then puts the previous version back.
   Future<String?> confirmStartup({required bool degraded}) async {
     final pending = _readJson(paths.pending);
-    if (pending == null) {
+    if (pending == null && !paths.pending.existsSync()) {
       await _rememberHighest(current);
       return null;
     }
     final ReleaseVersion to;
     try {
-      to = ReleaseVersion.fromJson(asJsonMap(pending['to'], 'to'));
+      to = ReleaseVersion.fromJson(asJsonMap(pending?['to'], 'to'));
     } on Object {
       await _deleteFile(paths.pending);
       return 'pending.json illisible : supprimé.';

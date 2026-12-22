@@ -81,7 +81,7 @@ void main() {
   });
 
   test('blocks and the saved list are filtered before the engine starts, '
-      'without NextDNS nor trusted time', () async {
+      'without trusted time', () async {
     await create();
     h.engine.loadFilters();
     await tick();
