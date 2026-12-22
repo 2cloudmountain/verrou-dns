@@ -454,6 +454,28 @@ void main() {
       expect(h.dns.filter, contains('youtube.com'));
     });
 
+    test('a lock that has ended is not one any more, for the actions '
+        'too', () async {
+      h = await EngineHarness.create();
+      await h.engine.createBlock(youtube());
+      await h.engine.lockBlock(
+        'yt',
+        LockRequest(
+          duration: const Duration(minutes: 5),
+          exitPolicy: ExitPolicy.none(),
+        ),
+      );
+      sleep(const Duration(hours: 5));
+      h.systemClock.current = h.systemClock.current.add(
+        const Duration(minutes: 5),
+      );
+      h.monotonic.advance(const Duration(minutes: 5));
+
+      expect(h.engine.blockView('yt').block.lock, isNull);
+      await h.engine.deleteBlock('yt');
+      expect(h.engine.state.blocks, isEmpty);
+    });
+
     test('the wait after wrong passwords cannot be avoided', () async {
       h = await EngineHarness.create();
       await h.engine.createBlock(youtube());

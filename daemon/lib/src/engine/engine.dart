@@ -475,7 +475,7 @@ final class Engine {
   Future<ExitStarted> startExit(String id, {String? password}) async {
     _requireWritable();
     await _askTimeIfLate();
-    final step = blocks.beginExit(_state, id, _ruleTime);
+    final step = blocks.beginExit(state, id, _ruleTime);
     final policy = blocks.lockOf(_state, id, _time).exitPolicy;
     if (policy.password != null) {
       await _checkExitPassword(id, password, policy);
@@ -1103,7 +1103,9 @@ final class Engine {
     _requireWritable();
     await _askTimeIfLate();
     final result = await _serial(() async {
-      final (next, result) = change(_state, _ruleTime);
+      // From the state the views show: a lock that has ended is not one any
+      // more, even where the rules do without the trusted time.
+      final (next, result) = change(_settled(), _ruleTime);
       await _save(next);
       return result;
     });
