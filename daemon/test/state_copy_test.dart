@@ -198,6 +198,22 @@ void main() {
     expect(copy.directory.listSync().single.path, copy.file.path);
   });
 
+  test('a planted folder that refuses to be listed is moved away', () async {
+    final planted = _RefusingDirectory(Directory('${root.path}/copy'))
+      ..createSync();
+    copy = StateCopy(planted, protect: (_) async => protections++);
+
+    await copy.write('state');
+
+    expect(copy.file.readAsStringSync(), 'state');
+    expect(protections, 1);
+    final aside = root.listSync().map((e) => e.uri.pathSegments);
+    expect(
+      aside.where((s) => s.any((name) => name.startsWith('copy.ecarte-'))),
+      hasLength(1),
+    );
+  });
+
   test('an unreadable copy is kept aside next to state.json', () async {
     await store.save(state());
     paths.state.writeAsStringSync('{ state');
@@ -327,4 +343,45 @@ final class _Commands implements CommandRunner {
     calls.add([executable.split('/').last, ...arguments].join(' '));
     return CommandResult(ok ? 0 : 5, '', '');
   }
+}
+
+/// A folder whose listing is refused until it is moved away, as with the
+/// access rules another account can set on Windows.
+final class _RefusingDirectory implements Directory {
+  _RefusingDirectory(this._real);
+
+  final Directory _real;
+  bool _refuses = true;
+
+  @override
+  String get path => _real.path;
+
+  @override
+  void createSync({bool recursive = false}) =>
+      _real.createSync(recursive: recursive);
+
+  @override
+  Future<Directory> create({bool recursive = false}) =>
+      _real.create(recursive: recursive);
+
+  @override
+  bool existsSync() => _real.existsSync();
+
+  @override
+  Stream<FileSystemEntity> list({
+    bool recursive = false,
+    bool followLinks = true,
+  }) => _refuses
+      ? Stream.error(FileSystemException('refusé', path))
+      : _real.list(recursive: recursive, followLinks: followLinks);
+
+  @override
+  Future<Directory> rename(String newPath) {
+    _refuses = false;
+    return _real.rename(newPath);
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('${invocation.memberName}');
 }

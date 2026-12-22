@@ -53,11 +53,24 @@ final class StateCopy {
       await File(path).delete();
     }
     await directory.create(recursive: true);
+    try {
+      await _removeForeignEntries();
+    } on FileSystemException {
+      // A planted folder can refuse the listing, even to SYSTEM. Its parent
+      // still lets it be moved away; a new folder takes its place.
+      final stamp = DateTime.now().microsecondsSinceEpoch;
+      await directory.rename('$path.ecarte-$stamp');
+      await directory.create(recursive: true);
+    }
+    await protect(directory);
+    _protected = true;
+  }
+
+  /// Keeps only the copy in the folder.
+  Future<void> _removeForeignEntries() async {
     await for (final entry in directory.list(followLinks: false)) {
       if (entry is File && entry.uri.pathSegments.last == fileName) continue;
       await entry.delete(recursive: entry is Directory);
     }
-    await protect(directory);
-    _protected = true;
   }
 }
