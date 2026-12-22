@@ -134,6 +134,8 @@ final class MacUninstaller {
     await for (final entity in from.list(recursive: true, followLinks: false)) {
       final relative = entity.path.substring(from.path.length + 1);
       if (relative == 'api_key' || relative.startsWith('bin/')) continue;
+      // A write in progress: renamed or gone before it can be copied.
+      if (relative.endsWith('.tmp')) continue;
       final target = '${to.path}/$relative';
       try {
         if (entity is Directory) {

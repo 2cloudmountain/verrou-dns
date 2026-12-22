@@ -13,10 +13,33 @@ void main() {
   late Uri url;
   var body = '';
   var status = 200;
+  List<int>? bytes;
+  String? location;
+  var stall = false;
+
+  Future<void> handle(HttpRequest request) async {
+    final response = request.response..statusCode = status;
+    if (location case final to?) response.headers.set('location', to);
+    try {
+      if (bytes case final raw?) {
+        response.add(raw);
+      } else {
+        response.write(body);
+      }
+      await response.flush();
+      // Stalled: never closed, the client waits for the rest.
+      if (!stall) await response.close();
+    } on Object {
+      // The client gave up.
+    }
+  }
 
   setUp(() async {
     body = 'mullvad.net\n';
     status = 200;
+    bytes = null;
+    location = null;
+    stall = false;
     server =
         await HttpServer.bindSecure(
             InternetAddress.loopbackIPv4,
@@ -25,16 +48,7 @@ void main() {
               ..useCertificateChain('$tls/cert.pem')
               ..usePrivateKey('$tls/key.pem'),
           )
-          ..listen((request) async {
-            request.response
-              ..statusCode = status
-              ..write(body);
-            try {
-              await request.response.close();
-            } on Object {
-              // The client gave up.
-            }
-          }, onError: (Object _) {});
+          ..listen(handle, onError: (Object _) {});
     url = Uri.parse('https://dns.test.invalid:${server.port}/list.txt');
   });
 
@@ -44,11 +58,15 @@ void main() {
   FakeUpstream answering(List<String> ips) =>
       FakeUpstream((q) async => answerA(q, ips));
 
-  HttpBypassListSource build(List<DnsUpstream> resolvers, {bool trust = true}) {
+  HttpBypassListSource build(
+    List<DnsUpstream> resolvers, {
+    bool trust = true,
+    Duration timeout = const Duration(seconds: 5),
+  }) {
     final source = HttpBypassListSource(
       resolvers: resolvers,
       url: url,
-      timeout: const Duration(seconds: 5),
+      timeout: timeout,
       securityContext: trust
           ? (SecurityContext()..setTrustedCertificates('$tls/cert.pem'))
           : null,
@@ -104,6 +122,51 @@ void main() {
     status = 200;
     body = 'x' * (kMaxBypassListBytes + 1);
     await expectLater(build(good).fetch(), fails('injoignable'));
+  });
+
+  test(
+    'a redirect is refused, never followed (no fall back to HTTP)',
+    () async {
+      var followed = 0;
+      final plain = await HttpServer.bind(InternetAddress.loopbackIPv4, 0)
+        ..listen((request) async {
+          followed++;
+          await request.response.close();
+        });
+      addTearDown(() => plain.close(force: true));
+      status = 302;
+      location = 'http://dns.test.invalid:${plain.port}/list.txt';
+
+      await expectLater(
+        build([
+          answering(['127.0.0.1']),
+        ]).fetch(),
+        fails('HTTP 302'),
+      );
+      expect(followed, 0);
+    },
+  );
+
+  test('a binary body is reported as a download error', () async {
+    bytes = [0xFF, 0xFE, 0x00, 0x80];
+    await expectLater(
+      build([
+        answering(['127.0.0.1']),
+      ]).fetch(),
+      fails('not UTF-8'),
+    );
+  });
+
+  test('a server that stalls is given up after the timeout', () async {
+    stall = true;
+    final watch = Stopwatch()..start();
+    await expectLater(
+      build([
+        answering(['127.0.0.1']),
+      ], timeout: const Duration(seconds: 1)).fetch(),
+      fails('timeout'),
+    );
+    expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
   });
 
   test('close stops the resolvers and refuses another download', () async {

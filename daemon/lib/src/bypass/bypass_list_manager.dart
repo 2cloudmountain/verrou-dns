@@ -41,10 +41,17 @@ final class BypassListManager {
   void Function()? onChanged;
 
   BypassList? _list;
-  String? _warning;
+
+  /// Why the last download did not give the list in use.
+  String? _updateWarning;
+
+  /// The list in use could not be written.
+  String? _saveWarning;
   Duration? _lastAttempt;
   Duration? _lastRewrite;
   Future<void>? _running;
+  Future<void>? _saving;
+  bool _writesPaused = false;
   bool _closed = false;
 
   /// The list in use, `null` before the first download.
@@ -54,7 +61,8 @@ final class BypassListManager {
     domainCount: _list?.domains.length ?? 0,
     updatedAt: _list?.updatedAt,
     warning:
-        _warning ??
+        _updateWarning ??
+        _saveWarning ??
         (_list == null
             ? 'Liste anti-contournement pas encore téléchargée : seuls les '
                   'blocs et la liste fixe sont appliqués.'
@@ -122,7 +130,7 @@ final class BypassListManager {
         updatedAt: now(),
       );
       _list = list;
-      _warning = null;
+      _updateWarning = null;
       _log(
         'Liste anti-contournement à jour : ${list.domains.length} domaines.',
       );
@@ -134,12 +142,15 @@ final class BypassListManager {
         BypassListDownloadException(:final message) => message,
         _ => '$e',
       };
-      _warning = previous == null
+      // From the end of the try: a slow failure must not be tried again at
+      // once.
+      _lastAttempt = monotonic.elapsed;
+      _updateWarning = previous == null
           ? 'Liste anti-contournement absente : seuls les blocs et la liste '
                 'fixe sont appliqués. Dernier essai : $reason.'
           : 'Liste anti-contournement pas mise à jour, l’ancienne reste '
                 'appliquée. Dernier essai : $reason.';
-      _log(_warning!);
+      _log(_updateWarning!);
     }
     _notify();
   }
@@ -152,15 +163,34 @@ final class BypassListManager {
 
   /// The list is in use even when it cannot be written.
   Future<void> _save(BypassList list) async {
-    if (_closed) return;
+    if (_closed || _writesPaused) return;
+    final saving = store.save(list);
+    _saving = saving;
     try {
-      await store.save(list);
-      _warning = null;
+      await saving;
+      _saveWarning = null;
     } on Object catch (e) {
-      _warning = 'Liste anti-contournement appliquée mais pas enregistrée.';
-      _log('$_warning $e');
+      _saveWarning = 'Liste anti-contournement appliquée mais pas enregistrée.';
+      _log('$_saveWarning $e');
+    } finally {
+      _saving = null;
     }
   }
+
+  /// Nothing is written until [resumeWrites]: the uninstallation archives
+  /// and deletes the data directory. Completes once a write in progress is
+  /// over (a download may go on).
+  Future<void> pauseWrites() async {
+    _writesPaused = true;
+    try {
+      await _saving;
+    } on Object {
+      // Reported by _save.
+    }
+  }
+
+  /// The uninstallation failed, the engine goes on.
+  void resumeWrites() => _writesPaused = false;
 
   void _notify() {
     if (_closed) return;
@@ -172,7 +202,7 @@ final class BypassListManager {
     }
   }
 
-  /// Aborts the work in progress.
+  /// Aborts the work in progress; [idle] completes shortly after.
   void close() {
     _closed = true;
     source.close();

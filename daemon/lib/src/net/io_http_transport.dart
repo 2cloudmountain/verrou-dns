@@ -47,9 +47,18 @@ final class IoHttpTransport implements ClosableHttpTransport {
   /// A request that fails or times out is aborted: otherwise it keeps
   /// waiting for an answer that never comes, and its socket stays open for
   /// good (the engine ran out of descriptors, 2026-12-21).
+  ///
+  /// [timeout] covers the whole exchange. Redirects are not followed: the
+  /// connection goes to fixed addresses, and one to `http:` would drop TLS.
   @override
   Future<HttpReply> send(HttpCall call) async {
     var failed = false;
+    final watch = Stopwatch()..start();
+    Duration left() {
+      final rest = timeout - watch.elapsed;
+      return rest.isNegative ? Duration.zero : rest;
+    }
+
     HttpClientRequest? request;
     // A request opened after its timeout is aborted as soon as it exists.
     final opening = _client.openUrl(call.method, call.url).then((opened) {
@@ -58,7 +67,8 @@ final class IoHttpTransport implements ClosableHttpTransport {
       return opened;
     });
     try {
-      final opened = await opening.timeout(timeout);
+      final opened = await opening.timeout(left());
+      opened.followRedirects = false;
       call.headers.forEach(opened.headers.set);
       final body = call.body;
       if (body != null) {
@@ -67,8 +77,8 @@ final class IoHttpTransport implements ClosableHttpTransport {
           ..contentLength = bytes.length
           ..add(bytes);
       }
-      final response = await opened.close().timeout(timeout);
-      final text = await _read(response).timeout(timeout);
+      final response = await opened.close().timeout(left());
+      final text = await _read(response).timeout(left());
       final headers = <String, String>{};
       response.headers.forEach((name, values) {
         headers[name] = values.join(', ');
@@ -87,10 +97,12 @@ final class IoHttpTransport implements ClosableHttpTransport {
           throw TransportException('timeout after $timeout', e);
         case SocketException(:final message):
           throw TransportException(message, e);
-        case HandshakeException(:final message):
+        case TlsException(:final message):
           throw TransportException('TLS: $message', e);
         case HttpException(:final message):
           throw TransportException(message, e);
+        case FormatException(:final message):
+          throw TransportException('body is not UTF-8: $message', e);
       }
       rethrow;
     }

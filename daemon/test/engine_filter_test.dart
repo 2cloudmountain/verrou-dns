@@ -218,6 +218,44 @@ void main() {
       expect(h.engine.vpnView().current.id, 'nordvpn');
     });
 
+    test('mode A lock: immediate while suspended, delayed while in force or '
+        'without trusted time', () async {
+      await create();
+      await h.engine.createBlock(
+        CreateBlockRequest(
+          id: 'b',
+          name: 'B',
+          domains: const ['b.example'],
+          schedule: WeeklySchedule({
+            Weekday.monday: [TimeRange.parse('12:00', '14:00')],
+          }),
+        ),
+      );
+      await h.engine.lockBlock(
+        'b',
+        LockRequest(mode: LockMode.duringSlots, exitPolicy: ExitPolicy.none()),
+      );
+      expect(
+        (await h.engine.setVpn(const SetVpnRequest('nordvpn'))).current.id,
+        'nordvpn',
+      );
+
+      h.advance(const Duration(hours: 3)); // 13:00, in force.
+      final waiting = await h.engine.setVpn(const SetVpnRequest('mullvad'));
+      expect(waiting.current.id, 'nordvpn');
+      expect(waiting.pending!.vpn.id, 'mullvad');
+
+      await h.engine.stop();
+      h
+        ..clock = TrustedClock(system: h.systemClock, monotonic: h.monotonic)
+        ..build(StateStore(h.paths).load())
+        ..advance(const Duration(hours: 3)); // 16:00, but not trusted.
+      expect(h.engine.vpnView().current.id, 'nordvpn');
+
+      h.clock.recordServerTime(monday(16)); // Suspended: applied.
+      expect(h.engine.vpnView().current.id, 'mullvad');
+    });
+
     test('cancelled: the current VPN stays', () async {
       await create();
       await lock();
@@ -244,6 +282,7 @@ void main() {
       h.engine.loadFilters();
       await tick();
       expect(blocked('api.surfshark.com'), isTrue);
+      expect(h.engine.vpnView().current.id, kNoVpnId);
       expect(h.dns.filter, isNull);
       await expectLater(
         h.engine.setVpn(const SetVpnRequest('nordvpn')),

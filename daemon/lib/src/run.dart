@@ -389,6 +389,7 @@ Future<int> runEngine(
       'Port DNS ${host.dnsPort} indisponible : ${listener.lastError}',
     );
     await dns.close();
+    engine.bypassList?.close();
     timeProbe.close();
     return exitUnavailable;
   }
@@ -405,6 +406,7 @@ Future<int> runEngine(
     err.writeln('Port de l’API ${host.apiPort} indisponible : ${e.message}');
     await listener.close();
     await dns.close();
+    engine.bypassList?.close();
     timeProbe.close();
     return exitUnavailable;
   }

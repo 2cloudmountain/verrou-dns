@@ -170,6 +170,36 @@ void main() {
       expect(loaded.state.blockById('a')!.lock!.until, monday(18));
     });
 
+    test('a restored lock brings back its VPN, without a waiting change', () {
+      void save(File file, String vpn, {Lock? lock, VpnChange? change}) =>
+          file.writeAsStringSync(
+            EngineState(
+              blocks: [block('a', lock: lock)],
+              vpnId: vpn,
+              vpnChange: change,
+            ).encode(),
+          );
+      EngineState load() => StateStore(paths).loadWithSource().state;
+      final backups = paths.stateBackups;
+      final waiting = VpnChange(vpnId: 'mullvad', requestedAt: monday(1));
+
+      // Early exit, then a VPN chosen freely: both are undone.
+      save(backups[0], 'nordvpn', change: waiting);
+      save(backups[1], kNoVpnId, lock: lockUntil(monday(18)));
+      expect(load().vpnId, kNoVpnId);
+      expect(load().vpnChange, isNull);
+
+      // Two files each restore a longer lock and disagree: none is allowed.
+      save(backups[1], 'nordvpn', lock: lockUntil(monday(18)));
+      save(backups[2], 'mullvad', lock: lockUntil(monday(20)));
+      expect(load().vpnId, kNoVpnId);
+
+      // No lock restored: the most recent file is right.
+      save(backups[0], 'nordvpn', lock: lockUntil(monday(20)), change: waiting);
+      expect(load().vpnId, 'nordvpn');
+      expect(load().vpnChange, waiting);
+    });
+
     test('a locked block missing from the chosen backup is added', () {
       paths.state.writeAsStringSync('{ broken');
       write(paths.stateBackups[0], [block('a')]);

@@ -149,6 +149,50 @@ void main() {
     expect(store.load()!.domains, m.list!.domains);
   });
 
+  test('writing the file again keeps the warning of a failed update', () async {
+    final m = await loaded();
+    source.text = bypassListText(11000);
+    advance(const Duration(days: 1));
+    await tick(m);
+    await store.file.delete();
+    advance(const Duration(minutes: 2));
+    await tick(m);
+
+    expect(store.exists, isTrue);
+    expect(source.fetches, 2);
+    expect(m.status.warning, contains('réduite'));
+  });
+
+  test('the retry delay counts from the end of a slow failure', () async {
+    final gate = Completer<void>();
+    source
+      ..gate = gate
+      ..error = BypassListDownloadException('timeout');
+    final m = build()..tick();
+    advance(const Duration(minutes: 2));
+    gate.complete();
+    await m.idle;
+
+    await tick(m);
+    expect(source.fetches, 1);
+    advance(const Duration(minutes: 1));
+    await tick(m);
+    expect(source.fetches, 2);
+  });
+
+  test('nothing is written while paused (uninstallation)', () async {
+    source.text = bypassListText(15000);
+    final m = build();
+    await m.pauseWrites();
+    await tick(m);
+    expect(m.list, isNotNull);
+    expect(store.exists, isFalse);
+
+    m.resumeWrites();
+    await tick(m);
+    expect(store.exists, isTrue);
+  });
+
   test('a damaged file is downloaded again', () async {
     await loaded();
     final good = await store.file.readAsString();

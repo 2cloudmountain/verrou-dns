@@ -284,6 +284,12 @@ final class Engine {
       timer?.cancel();
     }
     bypassList?.close();
+    // A write in progress must not outlive the engine; bounded, a stop must
+    // never hang.
+    await bypassList?.idle.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () {},
+    );
     await _syncLoop;
     await _queue;
     nextDns.close();
@@ -450,7 +456,8 @@ final class Engine {
     final current = state;
     final change = current.vpnChange;
     return VpnView(
-      current: VpnChoice.of(current.vpnId),
+      // Degraded: the choice is unknown and none is allowed.
+      current: VpnChoice.of(isDegraded ? kNoVpnId : current.vpnId),
       pending: change == null
           ? null
           : PendingVpnView(
@@ -791,10 +798,12 @@ final class Engine {
     _uninstalling = true;
     _log('DÉSINSTALLATION ($reason) : restauration du système et retrait.');
     try {
+      await bypassList?.pauseWrites();
       await uninstaller!(_log);
     } on Object catch (e, stack) {
       _log('Désinstallation en échec, le moteur continue : $e\n$stack');
       _uninstalling = false;
+      bypassList?.resumeWrites();
       _emitState();
       return;
     }

@@ -52,6 +52,11 @@ typedef LoadedState = ({
 /// Locks already over at the latest `lastKnownTrustedTime` of all files (a
 /// trusted time that was reached) are ignored. Other ended locks are removed
 /// by the engine with the trusted clock, as usual.
+///
+/// With a restored lock, the VPN allowed is the one of the file the lock
+/// comes from (none if several files disagree), without a waiting change: a
+/// VPN chosen after an early exit that is undone must not outlive it
+/// (decision 024).
 ({EngineState state, List<String> restored}) mergeBackupLocks(
   EngineState chosen,
   Iterable<EngineState> older,
@@ -65,6 +70,7 @@ typedef LoadedState = ({
   }
   final blocks = [...chosen.blocks];
   final restored = <String>[];
+  final vpnIds = <String>{};
   for (final state in older) {
     for (final locked in state.blocks) {
       final lock = locked.lock;
@@ -85,10 +91,18 @@ typedef LoadedState = ({
             : locked;
       }
       if (!restored.contains(locked.id)) restored.add(locked.id);
+      vpnIds.add(state.vpnId);
     }
   }
   if (restored.isEmpty) return (state: chosen, restored: const []);
-  return (state: chosen.copyWith(blocks: blocks), restored: restored);
+  return (
+    state: chosen.copyWith(
+      blocks: blocks,
+      vpnId: vpnIds.length == 1 ? vpnIds.single : kNoVpnId,
+      clearVpnChange: true,
+    ),
+    restored: restored,
+  );
 }
 
 /// When [lock] ends if nothing else happens: its end, or the end of its
