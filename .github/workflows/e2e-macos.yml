@@ -30,40 +30,47 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Picks the scenarios on Linux: macOS machines are scarce, a scenario that
+  # is not wanted must not wait for one (runs cancelled on 2026-12-22).
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      commands: ${{ steps.pick.outputs.commands }}
+    steps:
+      - id: pick
+        env:
+          WANT: ${{ inputs.scenario || 'all' }}
+        run: |
+          echo "commands=$(jq -cn --arg want "$WANT" '
+            ($want | gsub(" "; "") | split(",")) as $w
+            | ["run", "bypass", "options", "filtrage", "coupure"]
+            | map(select(. as $c | $w | any(. == "all" or . == $c)))
+          ')" >> "$GITHUB_OUTPUT"
+
   e2e:
+    needs: plan
+    if: needs.plan.outputs.commands != '[]'
     strategy:
       fail-fast: false
       matrix:
-        command: [run, bypass, options, filtrage, coupure]
+        command: ${{ fromJSON(needs.plan.outputs.commands) }}
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
-      - name: Skip when not selected
-        id: pick
-        run: |
-          want='${{ inputs.scenario || 'all' }}'
-          case ",${want// /}," in
-            ,all,|*,${{ matrix.command }},*) echo "go=true" >> "$GITHUB_OUTPUT" ;;
-          esac
-
       - uses: actions/checkout@v4
-        if: steps.pick.outputs.go == 'true'
 
       - uses: subosito/flutter-action@v2
-        if: steps.pick.outputs.go == 'true'
         with:
           channel: stable
           cache: true
 
       - name: Dependencies and dev build
-        if: steps.pick.outputs.go == 'true'
         run: |
           flutter pub get
           dart run tool/build.dart dev
           brew install yt-dlp || echo "yt-dlp missing: M-9 only checks name resolution"
 
       - name: Machine before the test
-        if: steps.pick.outputs.go == 'true'
         run: |
           sw_vers
           networksetup -listallnetworkservices
@@ -75,7 +82,6 @@ jobs:
         # Shorter than the job: when the scenario hangs, the steps below
         # (network state, evidence upload) still run.
         timeout-minutes: 45
-        if: steps.pick.outputs.go == 'true'
         run: |
           set +e
           sudo --preserve-env=GITHUB_ACTIONS \
@@ -85,7 +91,7 @@ jobs:
           exit $code
 
       - name: Network state after the test
-        if: always() && steps.pick.outputs.go == 'true'
+        if: always()
         run: |
           networksetup -listallnetworkservices | tail -n +2 | while read -r s; do
             echo "$s : $(networksetup -getdnsservers "$s" | tr '\n' ' ')"
@@ -97,7 +103,7 @@ jobs:
           sudo chown -R "$(id -u)" build/e2e 2>/dev/null || true
 
       - uses: actions/upload-artifact@v4
-        if: always() && steps.pick.outputs.go == 'true'
+        if: always()
         with:
           name: e2e-macos-${{ matrix.command }}
           path: build/e2e
