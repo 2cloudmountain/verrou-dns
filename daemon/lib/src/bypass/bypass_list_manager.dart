@@ -27,6 +27,9 @@ final class BypassListManager {
   /// Time between two tries without any list.
   static const retryWithoutList = Duration(minutes: 1);
 
+  /// The same, when an update waits for the list to be confirmed.
+  static const urgentRetry = Duration(seconds: 10);
+
   final BypassListStore store;
   final BypassListSource source;
 
@@ -83,12 +86,12 @@ final class BypassListManager {
   }
 
   /// Starts what is due, if anything: a download, or writing the file again
-  /// when it was deleted.
-  void tick() {
+  /// when it was deleted. [urgent]: a missing list is asked again sooner.
+  void tick({bool urgent = false}) {
     if (_closed || _running != null) return;
     final Future<void> Function() work;
     final elapsed = monotonic.elapsed;
-    if (_updateDue(elapsed)) {
+    if (_updateDue(elapsed, urgent: urgent)) {
       _lastAttempt = elapsed;
       work = _update;
     } else if (_list != null &&
@@ -104,9 +107,12 @@ final class BypassListManager {
     unawaited(run.whenComplete(() => _running = null));
   }
 
-  bool _updateDue(Duration elapsed) {
+  bool _updateDue(Duration elapsed, {required bool urgent}) {
     final list = _list;
-    if (list == null) return _isPast(_lastAttempt, retryWithoutList, elapsed);
+    if (list == null) {
+      final interval = urgent ? urgentRetry : retryWithoutList;
+      return _isPast(_lastAttempt, interval, elapsed);
+    }
     final age = now().difference(list.updatedAt);
     // A list dated in the future: the clock was changed since.
     final stale = age >= updateInterval || age < const Duration(hours: -1);

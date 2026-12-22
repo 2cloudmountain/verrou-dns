@@ -166,7 +166,8 @@ void main() {
 
     final line = await h.engine.confirmUpdateStartup();
 
-    expect(line, contains('laisse passer b.example'));
+    expect(line, contains('un domaine filtré passe (blocs)'));
+    expect(line, isNot(contains('b.example')), reason: 'readable by all');
     expect(line, contains('port 53 pris'));
     await waitForLoop();
     expectKept();

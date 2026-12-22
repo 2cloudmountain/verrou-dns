@@ -103,12 +103,15 @@ abstract final class ErrorCodes {
   static const exitPasswordRequired = 'EXIT_PASSWORD_REQUIRED';
   static const exitPasswordWrong = 'EXIT_PASSWORD_WRONG';
   static const exitPasswordRetryLater = 'EXIT_PASSWORD_RETRY_LATER';
+  static const exitLockChanged = 'EXIT_LOCK_CHANGED';
 
   // Engine.
   static const blockNotFound = 'BLOCK_NOT_FOUND';
   static const blockNotLocked = 'BLOCK_NOT_LOCKED';
   static const templateNotFound = 'TEMPLATE_NOT_FOUND';
   static const tooManyDomains = 'TOO_MANY_DOMAINS';
+  static const tooManyBlocks = 'TOO_MANY_BLOCKS';
+  static const tooManyTimeRanges = 'TOO_MANY_TIME_RANGES';
   static const emptyUpdate = 'EMPTY_UPDATE';
   static const challengeNotFound = 'CHALLENGE_NOT_FOUND';
   static const featureRemoved = 'FEATURE_REMOVED';

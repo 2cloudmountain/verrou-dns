@@ -445,6 +445,10 @@ final class _Model {
 
   static const ids = ['a', 'b', 'c', 'd'];
 
+  /// Trusted time of the rules: unknown after a sleep, or a system clock
+  /// moved forward, until the next server time.
+  DateTime? get _ruleNow => h.clock.mayBeLate ? null : h.clock.trustedNow;
+
   void advance(Duration d) {
     trueNow = trueNow.add(d);
     h.advance(d);
@@ -456,11 +460,12 @@ final class _Model {
   /// applying a change during a mode A suspension).
   Future<void> _flushRefreshSave() async {
     final expected = engine.state.encode();
-    if (StateStore(h.paths).load().encode() == expected) return;
     for (var i = 0; i < 200; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 1));
       if (StateStore(h.paths).load().encode() == expected) break;
+      await Future<void>.delayed(const Duration(milliseconds: 1));
     }
+    // The engine adopts the state once its spare copy is written too.
+    await h.store.syncCopy(engine.state);
     await Future<void>.delayed(Duration.zero);
   }
 
@@ -477,7 +482,7 @@ final class _Model {
         ExitIdle() => false,
       };
       if (trusted != null && (expired || countdownOver)) continue;
-      if (_modelLockInForce(model.block, trusted)) return true;
+      if (_modelLockInForce(model.block, _ruleNow)) return true;
     }
     return false;
   }
@@ -541,7 +546,7 @@ final class _Model {
       case 5:
         final before = engine.state.blockById(id);
         final wasInForce =
-            before != null && _modelLockInForce(before, h.clock.trustedNow);
+            before != null && _modelLockInForce(before, _ruleNow);
         final deleted = await attempt('delete $id', () async {
           await engine.deleteBlock(id);
           return true;
@@ -555,7 +560,7 @@ final class _Model {
       case 10:
         final before = engine.state.blockById(id);
         final wasInForce =
-            before != null && _modelLockInForce(before, h.clock.trustedNow);
+            before != null && _modelLockInForce(before, _ruleNow);
         final isModeA = before?.lock?.isDuringSlots ?? false;
         final delay = kLockedVpnChangeDelay.inSeconds;
         final seconds = r.pick([-60, 0, 1, 60, 300, 600, 3600, delay]);
@@ -689,7 +694,7 @@ final class _Model {
       _ => r.pick(_VpnModel.allValidList),
     };
     final valid = _VpnModel.validIds.contains(target);
-    final trusted = h.clock.trustedNow;
+    final trusted = _ruleNow;
     final anyLocked = _anyLockInForceNow();
     final before = engine.state.encode();
     try {
@@ -713,7 +718,7 @@ final class _Model {
   }
 
   Future<void> _cancelVpn() async {
-    final trusted = h.clock.trustedNow;
+    final trusted = _ruleNow;
     final anyLocked = _anyLockInForceNow();
     // Settle the model first so we know whether a change is still pending.
     vpn.settle(anyLockInForce: anyLocked, trustedNow: trusted);
@@ -747,8 +752,7 @@ final class _Model {
 
   Future<void> _removeLock(String id) async {
     final before = engine.state.blockById(id);
-    final wasInForce =
-        before != null && _modelLockInForce(before, h.clock.trustedNow);
+    final wasInForce = before != null && _modelLockInForce(before, _ruleNow);
     final view = await attempt('removeLock $id', () => engine.removeLock(id));
     if (view != null) {
       hadUnsavedAdvance = false;
@@ -759,8 +763,7 @@ final class _Model {
 
   Future<void> _update(String id) async {
     final current = engine.state.blockById(id);
-    final wasInForce =
-        current != null && _modelLockInForce(current, h.clock.trustedNow);
+    final wasInForce = current != null && _modelLockInForce(current, _ruleNow);
     final domains = current?.domains.toList() ?? const <String>[];
     final request = switch (r.nextInt(6)) {
       0 => UpdateBlockRequest(addDomains: [r.domain()].where(_isValidDomain)),
@@ -972,7 +975,7 @@ final class _Model {
 
   Future<void> _uninstall() async {
     final force = r.chance(0.3);
-    final trusted = h.clock.trustedNow;
+    final trusted = _ruleNow;
     final lockedInForce = [
       for (final b in engine.state.blocks)
         if (_modelLockInForce(b, trusted)) b.id,
@@ -1022,7 +1025,7 @@ final class _Model {
       keepTrustedTime: keepTrustedTime,
       hadUnsavedAdvance: hadUnsavedAdvance,
       anyLockInForce: _anyLockInForceNow(),
-      trustedNow: h.clock.trustedNow,
+      trustedNow: _ruleNow,
     );
     hadUnsavedAdvance = false;
     log.add('restart (trusted time ${keepTrustedTime ? 'kept' : 'lost'})');
@@ -1075,10 +1078,10 @@ final class _Model {
         ..block = block
         ..lock = block.lock!;
       final view = engine.blockView(id);
-      if (view.lockInForce != _modelLockInForce(block, trusted)) {
+      if (view.lockInForce != _modelLockInForce(block, _ruleNow)) {
         fuzzFail(
           'lockInForce of "$id" is ${view.lockInForce}, oracle expects '
-          '${_modelLockInForce(block, trusted)} at $trusted',
+          '${_modelLockInForce(block, _ruleNow)} at $_ruleNow',
         );
       }
       // Fail-closed: without trusted time a locked block is enforced.
@@ -1100,7 +1103,7 @@ final class _Model {
     vpn.checkView(
       engine.vpnView(),
       anyLockInForce: _anyLockInForceNow(),
-      trustedNow: trusted,
+      trustedNow: _ruleNow,
     );
     final saved = engine.blocks.settle(
       StateStore(h.paths).load(),
@@ -1109,6 +1112,7 @@ final class _Model {
         bestEffortNow: h.clock.bestEffortNow,
         zone: engine.zone,
       ),
+      late: h.clock.mayBeLate,
     );
     if (saved.encode() != state.encode()) {
       fuzzFail('saved state differs from the engine state');

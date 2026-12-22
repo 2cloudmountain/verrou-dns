@@ -53,6 +53,25 @@ void main() {
       expect(c.trustedNow, monday(9, 12));
     });
 
+    test('may be late once the system clock goes ahead of the monotonic one, '
+        'until the next server time', () {
+      final c = clock();
+      expect(c.mayBeLate, isFalse, reason: 'no time to be late');
+      c.recordServerTime(monday(12));
+      // Awake: both clocks go on.
+      system.current = monday(17);
+      monotonic.advance(const Duration(hours: 5));
+      expect(c.mayBeLate, isFalse);
+
+      system.current = monday(22); // Asleep.
+      expect(c.mayBeLate, isTrue);
+      c.recordServerTime(monday(22));
+      expect(c.mayBeLate, isFalse);
+
+      system.current = monday(8); // Moved back by the user.
+      expect(c.mayBeLate, isFalse);
+    });
+
     test('stores server time in UTC', () {
       final c = clock()..recordServerTime(monday(9).toLocal());
       expect(c.trustedNow!.isUtc, isTrue);

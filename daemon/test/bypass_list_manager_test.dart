@@ -54,6 +54,21 @@ void main() {
     return m;
   }
 
+  test('an urgent tick asks a missing list again after 10 s', () async {
+    source.error = const SocketException('coupé');
+    final m = build()..load();
+    await tick(m);
+    advance(const Duration(seconds: 9));
+    m.tick(urgent: true);
+    advance(const Duration(seconds: 1));
+    await tick(m);
+    expect(source.fetches, 1);
+
+    m.tick(urgent: true);
+    await m.idle;
+    expect(source.fetches, 2);
+  });
+
   test('downloads at once without a file, then uses the file', () async {
     final m = await loaded();
 

@@ -404,4 +404,94 @@ void main() {
     final saved = jsonDecode(h.paths.state.readAsStringSync()) as JsonMap;
     expect(saved['schemaVersion'], 2);
   });
+
+  group('after a sleep (the monotonic clock stopped)', () {
+    /// The real time goes on, the clocks of the engine do not.
+    void sleep(Duration d) =>
+        h.systemClock.current = h.systemClock.current.add(d);
+
+    test('a suspended lock is in force until the next server time', () async {
+      DateTime? serverTime;
+      h = await EngineHarness.create(
+        trustedTimeProbe: (h) async {
+          if (serverTime case final time?) h.clock.recordServerTime(time);
+        },
+      );
+      await h.engine.createBlock(youtube());
+      await h.engine.lockBlock('yt', duringSlots());
+      expect(h.engine.blockView('yt').lockInForce, isFalse);
+
+      sleep(const Duration(minutes: 6)); // 10:06, in the time range.
+
+      expect(h.engine.blockView('yt').lockInForce, isTrue);
+      await expectLater(
+        h.engine.removeLock('yt'),
+        throwsCodes([ErrorCodes.lockInForce]),
+      );
+      await expectLater(
+        h.engine.deleteBlock('yt'),
+        throwsCodes([ErrorCodes.lockForbidsDeletion]),
+      );
+
+      // Back online, after the range: the engine asks for the time itself.
+      serverTime = monday(10, 9);
+      final view = await h.engine.removeLock('yt');
+      expect(view.block.lock, isNull);
+    });
+
+    test('the network change brings the time and applies the slot at '
+        'once', () async {
+      h = await EngineHarness.create(
+        trustedTimeProbe: (h) async =>
+            h.clock.recordServerTime(h.systemClock.current),
+      );
+      await h.engine.createBlock(youtube());
+      expect(h.dns.filter, isNull);
+
+      sleep(const Duration(minutes: 6));
+      await h.engine.networkChanged();
+
+      expect(h.dns.filter, contains('youtube.com'));
+    });
+
+    test('a change of VPN does not count its delay from a late '
+        'time', () async {
+      h = await EngineHarness.create();
+      await h.engine.createBlock(youtube());
+      await h.engine.lockBlock('yt', duringSlots());
+
+      sleep(const Duration(hours: 24));
+      final view = await h.engine.setVpn(const SetVpnRequest('mullvad'));
+
+      expect(view.pending!.requestedAt, isNull);
+      h.clock.recordServerTime(h.systemClock.current);
+      h.engine.refresh();
+    });
+  });
+
+  test('an exit passed for one lock never lifts the one set '
+      'meanwhile', () async {
+    h = await EngineHarness.create();
+    await h.engine.createBlock(youtube());
+    await h.engine.lockBlock('yt', duringSlots(password: 'tiers123'));
+    final asked = h.engine.state.blockById('yt')!.lock!.exitPolicy;
+    await h.engine.removeLock('yt');
+    await h.engine.lockBlock('yt', duringSlots(password: 'tiers123'));
+
+    final blocks = h.engine.blocks;
+    final time = EvaluationTime.of(h.clock);
+    for (final step in [
+      () => blocks.liftLock(h.engine.state, 'yt', time, policy: asked),
+      () => blocks.startCountdown(h.engine.state, 'yt', time, policy: asked),
+      () => blocks.recordPasswordTry(
+        h.engine.state,
+        'yt',
+        time,
+        success: true,
+        policy: asked,
+      ),
+    ]) {
+      expect(step, throwsCodes([ErrorCodes.exitLockChanged]));
+    }
+  });
 }

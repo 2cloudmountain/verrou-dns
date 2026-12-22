@@ -149,14 +149,27 @@ final class Engine {
 
   EvaluationTime get _time => EvaluationTime.of(clock, zone: zone);
 
+  /// Trusted time for what a suspended lock allows: unknown when it may be
+  /// late, so that every lock is then in force (fail-closed). The filters
+  /// and the end of the locks keep [_time]: late, they only last longer.
+  DateTime? get _ruleNow => clock.mayBeLate ? null : clock.trustedNow;
+
+  EvaluationTime get _ruleTime => EvaluationTime(
+    trustedNow: _ruleNow,
+    bestEffortNow: clock.bestEffortNow,
+    zone: zone,
+  );
+
   /// The current state, expired locks removed and due scheduled starts
   /// applied.
-  EngineState get state => blocks.settle(_state, _time);
+  EngineState get state => _settled();
+
+  EngineState _settled() => blocks.settle(_state, _time, late: clock.mayBeLate);
 
   /// Ids of the blocks whose lock is in force now (decision 020).
   Iterable<String> _lockedInForce(EngineState current) => [
     for (final b in current.blocks)
-      if (isLockInForce(b, clock.trustedNow)) b.id,
+      if (isLockInForce(b, _ruleNow)) b.id,
   ];
 
   /// `state.changed` and `countdown.tick` events, for the WebSocket.
@@ -194,7 +207,7 @@ final class Engine {
       ?..load()
       ..onChanged = _onBypassListChanged;
     final time = _time;
-    final current = blocks.settle(_state, time);
+    final current = _settled();
     final blocked = _localFilter(current, time);
     _lastBlocked = blocked;
     dns.setLocalFilter(blocked);
@@ -322,7 +335,7 @@ final class Engine {
     block: block,
     active: isBlockActive(block, time),
     nextTransitionAt: nextBlockTransition(block, time),
-    lockInForce: isLockInForce(block, time.trustedNow),
+    lockInForce: isLockInForce(block, _ruleNow),
     lockPhaseChangeAt: nextLockPhaseChange(block, time.trustedNow),
     upcoming: upcomingTransitions(block, time),
   );
@@ -461,9 +474,11 @@ final class Engine {
   /// countdown, or the lock is lifted (password only).
   Future<ExitStarted> startExit(String id, {String? password}) async {
     _requireWritable();
-    final step = blocks.beginExit(_state, id, _time);
-    if (blocks.lockOf(_state, id, _time).exitPolicy.password != null) {
-      await _checkExitPassword(id, password);
+    await _askTimeIfLate();
+    final step = blocks.beginExit(_state, id, _ruleTime);
+    final policy = blocks.lockOf(_state, id, _time).exitPolicy;
+    if (policy.password != null) {
+      await _checkExitPassword(id, password, policy);
     }
     switch (step) {
       case TextChallengeStep(:final length):
@@ -471,12 +486,16 @@ final class Engine {
         _log('Sortie de secours demandée : $id (défi de $length caractères).');
         return ExitChallengeStarted(challenges.imageOf(challenge));
       case CountdownStep():
-        final lock = await _mutate((s, t) => blocks.startCountdown(s, id, t));
+        final lock = await _mutate(
+          (s, t) => blocks.startCountdown(s, id, t, policy: policy),
+        );
         final endsAt = (lock.exitState as CountdownRunning).endsAt;
         _log('Compte à rebours de sortie lancé : $id, fin $endsAt.');
         return ExitCountdownStarted(endsAt);
       case LiftStep():
-        await _mutate((s, t) => (blocks.liftLock(s, id, t), null));
+        await _mutate(
+          (s, t) => (blocks.liftLock(s, id, t, policy: policy), null),
+        );
         _log('Sortie de secours : verrou levé par le mot de passe ($id).');
         return const ExitLockLifted();
     }
@@ -485,7 +504,11 @@ final class Engine {
   /// Checks the exit password of block [id]: one try at a time, failures
   /// counted in the state (5 free tries, then a doubling wait). The
   /// password is never logged.
-  Future<void> _checkExitPassword(String id, String? password) async {
+  Future<void> _checkExitPassword(
+    String id,
+    String? password,
+    ExitPolicy policy,
+  ) async {
     if (password == null || password.isEmpty) {
       throw RuleViolationException.single(
         ErrorCodes.exitPasswordRequired,
@@ -500,9 +523,10 @@ final class Engine {
       final lock = blocks.lockOf(_state, id, _time);
       final refused = validatePasswordAttempt(lock, clock.trustedNow);
       if (refused.isNotEmpty) throw RuleViolationException(refused);
-      final ok = await lock.exitPolicy.password!.verify(password);
+      final ok = await policy.password!.verify(password);
       final after = await _mutate(
-        (s, t) => blocks.recordPasswordTry(s, id, t, success: ok),
+        (s, t) =>
+            blocks.recordPasswordTry(s, id, t, success: ok, policy: policy),
       );
       if (!ok) {
         _log(
@@ -611,12 +635,19 @@ final class Engine {
         'désinstaller.',
       );
     }
+    if (updates?.isApplying ?? false) {
+      throw RuleViolationException.single(
+        ErrorCodes.updateInProgress,
+        'Une mise à jour est en train de s’installer : réessayez dans une '
+        'minute.',
+      );
+    }
     final violations = validateUninstall(
       blocks: state.blocks,
       force: request.force,
       degraded: isDegraded,
       degradedSince: degraded?.since,
-      trustedNow: clock.trustedNow,
+      trustedNow: _ruleNow,
     );
     if (violations.isNotEmpty) throw RuleViolationException(violations);
     _uninstalling = true;
@@ -663,7 +694,7 @@ final class Engine {
     degraded: isDegraded,
     uninstalling: _uninstalling,
     anyLocked: _lockedInForce(state).isNotEmpty,
-    trustedNow: clock.trustedNow,
+    trustedNow: _ruleNow,
   );
 
   UpdateManager _requireUpdates() {
@@ -720,7 +751,11 @@ final class Engine {
         );
         return;
       }
-      if (missing.isNotEmpty) continue;
+      if (missing.isNotEmpty) {
+        // The usual minute between two downloads would use up the time left.
+        if (bypassList?.list == null) bypassList?.tick(urgent: true);
+        continue;
+      }
       final line = await _finishUpdateStartup(manager);
       if (line != null) _log(line);
       return;
@@ -732,7 +767,9 @@ final class Engine {
       final line = await manager.confirmStartup(degraded: isDegraded);
       // As long as the guardian may put the previous version back, that
       // version needs its key.
-      if (!manager.inProgress) await _eraseNextDnsLeftovers();
+      if (!manager.inProgress && !manager.rolledBack) {
+        await _eraseNextDnsLeftovers();
+      }
       return line;
     } finally {
       _updateStartupDone = true;
@@ -749,18 +786,22 @@ final class Engine {
   Future<List<String>> _missingForConfirmation() async {
     final list = bypassList?.list;
     final current = state;
-    // One domain of each filter, asked to the resolver itself.
-    final samples = [
-      builtInAntiBypassList().domains.first,
-      ...?_localFilter(current, _time)?.take(1),
+    // One domain of each filter, asked to the resolver itself. The message
+    // names the filter: the log must not tell what is blocked.
+    final samples = {
+      'liste fixe': builtInAntiBypassList().domains.first,
+      'blocs': ?_localFilter(current, _time)?.firstOrNull,
       if (list != null)
-        ...applyBypassExceptions(list.domains, vpnById(current.vpnId)).take(1),
-    ];
+        'liste anti-contournement': ?applyBypassExceptions(
+          list.domains,
+          vpnById(current.vpnId),
+        ).firstOrNull,
+    };
     return [
       ..._listenerErrors.values,
       if (list == null) 'liste anti-contournement absente',
-      for (final domain in samples)
-        if (!dns.blocks(domain)) 'le filtre laisse passer $domain',
+      for (final MapEntry(key: filter, value: domain) in samples.entries)
+        if (!dns.blocks(domain)) 'un domaine filtré passe ($filter)',
       if (!await dns.probe()) 'aucun serveur DNS ne répond',
     ];
   }
@@ -837,6 +878,7 @@ final class Engine {
     }
     final context = _updateContext;
     if (!await manager.due(context)) return;
+    if (_closed || _uninstalling) return;
     try {
       final version = await manager.apply(context);
       _log('Mise à jour $version installée : redémarrage du moteur.');
@@ -876,7 +918,7 @@ final class Engine {
     final time = _time;
     var changed = false;
 
-    final settled = blocks.settle(_state, time);
+    final settled = _settled();
     // Saved asynchronously; until then the next refresh sees the same
     // expired lock and must not report it twice.
     if (!identical(settled, _state) && !_settling) {
@@ -898,7 +940,7 @@ final class Engine {
       changed = true;
       _settling = true;
       unawaited(
-        _serial(() => _save(blocks.settle(_state, _time)))
+        _serial(() => _save(_settled()))
             .catchError((Object e) => _log('Enregistrement en échec : $e'))
             .whenComplete(() => _settling = false),
       );
@@ -941,7 +983,9 @@ final class Engine {
   /// connections to the DNS servers, and the system settings applied at once.
   ///
   /// The answers kept are dropped: the clock of the cache stops while the
-  /// machine sleeps, and another network may answer otherwise.
+  /// machine sleeps, and another network may answer otherwise. So does the
+  /// one of the trusted time: it is asked again, then a slot that began
+  /// during the sleep applies at once.
   Future<void> networkChanged() async {
     if (!_closed && !_uninstalling) {
       dns
@@ -949,6 +993,9 @@ final class Engine {
         ..clearCache();
     }
     await enforceSystem();
+    if (_closed || _uninstalling) return;
+    await _askTime();
+    refresh();
   }
 
   Future<void>? _enforcing;
@@ -1014,12 +1061,8 @@ final class Engine {
     await enforceSystem();
     // In the background: a slow download must not delay the kill switch.
     bypassList?.tick();
-    if (!clock.hasTrustedTime || isDegraded) {
-      try {
-        await trustedTimeProbe?.call();
-      } on Object catch (e) {
-        _log('Sonde de l’heure fiable en échec : $e');
-      }
+    if (!clock.hasTrustedTime || isDegraded || clock.mayBeLate) {
+      await _askTime();
     }
     await _recordDegradedSince();
 
@@ -1040,14 +1083,27 @@ final class Engine {
 
   // --- Internals ----------------------------------------------------------
 
+  Future<void> _askTimeIfLate() async {
+    if (clock.mayBeLate) await _askTime();
+  }
+
+  Future<void> _askTime() async {
+    try {
+      await trustedTimeProbe?.call();
+    } on Object catch (e) {
+      _log('Sonde de l’heure fiable en échec : $e');
+    }
+  }
+
   /// Applies [change] to the state, saves it, then refreshes and notifies.
   /// Nothing is changed if [change] throws or the save fails.
   Future<T> _mutate<T>(
     (EngineState, T) Function(EngineState state, EvaluationTime time) change,
   ) async {
     _requireWritable();
+    await _askTimeIfLate();
     final result = await _serial(() async {
-      final (next, result) = change(_state, _time);
+      final (next, result) = change(_state, _ruleTime);
       await _save(next);
       return result;
     });
@@ -1213,7 +1269,7 @@ final class Engine {
   /// Records the start of the degraded mode with the first trusted time.
   Future<void> _recordDegradedSince() async {
     final mode = degraded;
-    final trusted = clock.trustedNow;
+    final trusted = _ruleNow;
     if (mode == null || mode.since != null || trusted == null) return;
     try {
       mode.since = await mode.store.record(trusted);

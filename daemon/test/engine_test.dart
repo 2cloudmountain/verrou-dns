@@ -612,4 +612,53 @@ void main() {
     expect(h.events.whereType<StateChanged>(), isNotEmpty);
     expect(h.events.whereType<StateChanged>().last.status.blockCount, 1);
   });
+
+  group('limits on what a request can add', () {
+    WeeklySchedule ranges(int count) => WeeklySchedule({
+      Weekday.monday: [
+        for (var i = 0; i < count; i++) TimeRange(10 * i, 10 * i + 5),
+      ],
+    });
+
+    test('at most $kMaxRangesPerDay time ranges a day', () async {
+      await h.engine.createBlock(
+        CreateBlockRequest(
+          id: 'a',
+          name: 'A',
+          schedule: ranges(kMaxRangesPerDay),
+        ),
+      );
+      final tooMany = ranges(kMaxRangesPerDay + 1);
+      await expectLater(
+        h.engine.updateBlock('a', UpdateBlockRequest(schedule: tooMany)),
+        throwsCodes([ErrorCodes.tooManyTimeRanges]),
+      );
+      await expectLater(
+        h.engine.createBlock(
+          CreateBlockRequest(id: 'b', name: 'B', schedule: tooMany),
+        ),
+        throwsCodes([ErrorCodes.tooManyTimeRanges]),
+      );
+    });
+
+    test('at most $kMaxBlocks blocks; more in a saved state still '
+        'work', () async {
+      final blocks = [
+        for (var i = 0; i <= kMaxBlocks; i++)
+          Block(
+            id: 'b$i',
+            name: 'B$i',
+            domains: const ['example.com'],
+            enabled: false,
+            schedule: const AlwaysSchedule(),
+          ),
+      ];
+      h.build(EngineState.parse(EngineState(blocks: blocks).encode()));
+      await h.engine.updateBlock('b0', UpdateBlockRequest(name: 'Autre'));
+      await expectLater(
+        h.engine.createBlock(CreateBlockRequest(id: 'z', name: 'Z')),
+        throwsCodes([ErrorCodes.tooManyBlocks]),
+      );
+    });
+  });
 }
