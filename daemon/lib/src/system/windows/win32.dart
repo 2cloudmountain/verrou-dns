@@ -21,9 +21,6 @@ const int errorSuccess = 0;
 /// `ERROR_FILE_NOT_FOUND`: missing registry key or value.
 const int errorFileNotFound = 2;
 
-/// `ERROR_ACCESS_DENIED`.
-const int errorAccessDenied = 5;
-
 /// `ERROR_MORE_DATA`.
 const int errorMoreData = 234;
 
@@ -32,9 +29,6 @@ const int errorNoMoreItems = 259;
 
 /// `ERROR_BUFFER_OVERFLOW`.
 const int errorBufferOverflow = 111;
-
-/// `ERROR_INSUFFICIENT_BUFFER`.
-const int errorInsufficientBuffer = 122;
 
 const int _lptr = 0x0040; // LMEM_FIXED | LMEM_ZEROINIT
 

@@ -67,9 +67,6 @@ enum VerrouService {
     engine => 'VerrouDNS : moteur (DNS local, blocs et verrous).',
     guardian => 'VerrouDNS : gardien (redémarre le moteur s’il est arrêté).',
   };
-
-  /// The other service, which watches this one.
-  VerrouService get peer => this == engine ? guardian : engine;
 }
 
 /// WinSW v2 configuration of [service]: LocalSystem (the default), automatic

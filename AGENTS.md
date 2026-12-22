@@ -20,5 +20,5 @@ VerrouDNS changes the DNS, firewall and services of the machine, and it is desig
 6. No personal data in this public repository (names, addresses, paths of real machines, NextDNS profile IDs, the owner's habits): it belongs in `verrou-dns-doc`.
 
 ## 3. Quick reference
-- Dart ≥ 3.6 (pub workspace), Flutter for `app/`. `flutter pub get` at the root, `dart test` in `packages/core` or `daemon`, `dart analyze`, `dart format .`, `dart run tool/check.dart` to check everything.
+- Flutter ≥ 3.50 with its Dart ≥ 3.14 (pub workspace; core and daemon alone: Dart ≥ 3.13). `flutter pub get` at the root, `dart test` in `packages/core` or `daemon`, `dart analyze`, `dart format .`, `dart run tool/check.dart` to check everything.
 - Code, identifiers, comments and commit messages in English (Conventional Commits). User-facing texts of the app and CLI are in French for now.

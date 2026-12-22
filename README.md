@@ -96,17 +96,17 @@ dart run tool/app_e2e.dart           # or --no-build to reuse build/verroudns-de
 dart run tool/fuzz.dart --minutes 5 --keep-going
 ```
 
-GitHub Actions workflows in `.github/workflows/` also run Windows and macOS system E2E tests on disposable runners (`e2e-windows.yml`, `e2e-macos.yml`), the Windows desktop app E2E test (`app-windows.yml`), Linux unit tests and fuzzing (`fuzz.yml`), and template domain checks (`template-domains.yml`).
+GitHub Actions workflows in `.github/workflows/` also run Windows and macOS system E2E tests on disposable runners (`e2e-windows.yml`, `e2e-macos.yml`), the Windows desktop app E2E test (`app-windows.yml`; macOS: `app-macos.yml`), the unit tests on the three systems (`ci.yml`), fuzzing (`fuzz.yml`), and template domain checks (`template-domains.yml`).
 
 ### 5. Final build (only when you are ready)
 
-Final builds compile out the kill switch, `uninstall --force`, and the 10-minute lock cap. `tool/build.dart` requires `--owner-approved` as an explicit confirmation:
+Final builds compile out the kill switch, `uninstall --force`, and the 10-minute lock cap. `tool/build.dart` requires `--owner-approved` as an explicit confirmation, and a repository without uncommitted changes:
 
 ```bash
 dart run tool/build.dart final --owner-approved
 ```
 
-To build a signed release folder (`build/release-<mode>`) for `verroudns update`, pass `--build=<n>` with a strictly increasing integer. Development builds sign with `daemon/tool/keys/dev-release-key.txt` (never trusted by final builds). For your own final builds, generate a password-encrypted Ed25519 key with `dart run daemon/tool/release.dart key-create` and add its public key to `kFinalReleasePublicKeys` in `packages/core/lib/src/update/update_rules.dart`.
+To build a signed release folder (`build/release-<mode>`) for `verroudns update`, pass `--build=<n>` with a strictly increasing integer. Development builds sign with `daemon/tool/keys/dev-release-key.txt` (never trusted by final builds). For your own final builds, generate a password-encrypted Ed25519 key with `dart run daemon/tool/release.dart key-create` and put its public key in `kFinalReleasePublicKeys` (`packages/core/lib/src/update/update_rules.dart`) **instead of** the maintainer's: a key left there can update your engine.
 
 ## Usage
 

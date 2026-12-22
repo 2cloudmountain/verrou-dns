@@ -3,7 +3,7 @@
 
 /// `assets/anti_bypass.json`.
 const String embeddedAntiBypass =
-    "{\n  \"schemaVersion\": 1,\n  \"description\": \"Domaines que le DNS local bloque toujours, quel que soit le mode (PLAN §4.4). Les noms DoH de NextDNS empêchent d’utiliser un autre profil NextDNS dans un navigateur (décision 015, F9) ; le moteur ne les résout jamais par le DNS local.\",\n  \"domains\": [\n    \"anycast.dns.nextdns.io\",\n    \"dns.nextdns.io\",\n    \"dns1.nextdns.io\",\n    \"dns2.nextdns.io\",\n    \"mask-h2.icloud.com\",\n    \"mask.icloud.com\",\n    \"use-application-dns.net\"\n  ]\n}\n";
+    "{\n  \"schemaVersion\": 1,\n  \"description\": \"Domaines que le DNS local bloque toujours (PLAN §4.4). Les noms DoH de NextDNS empêchent d’utiliser un autre profil NextDNS dans un navigateur (décision 015, F9) ; le moteur ne les résout jamais par le DNS local.\",\n  \"domains\": [\n    \"anycast.dns.nextdns.io\",\n    \"dns.nextdns.io\",\n    \"dns1.nextdns.io\",\n    \"dns2.nextdns.io\",\n    \"mask-h2.icloud.com\",\n    \"mask.icloud.com\",\n    \"use-application-dns.net\"\n  ]\n}\n";
 
 /// `assets/templates/*.json`, by file name.
 const Map<String, String> embeddedTemplates = {

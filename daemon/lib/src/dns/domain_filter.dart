@@ -21,8 +21,6 @@ final class DomainSetFilter implements FilterSource {
 
   final Set<String> _domains;
 
-  Set<String> get domains => _domains;
-
   @override
   bool blocks(String name) {
     if (_domains.isEmpty || name.isEmpty) return false;

@@ -64,7 +64,6 @@ const int exitUnavailable = 69;
 /// decision 018): a failure code, so that WinSW (`onfailure restart`)
 /// restarts it; launchd restarts it anyway (`KeepAlive`).
 const int exitRestartForUpdate = 75;
-const int exitIoError = 74;
 
 /// The engine ran out of file descriptors and stopped so that its service
 /// starts it again (`EX_OSERR`, see [DescriptorWatch]).
@@ -91,7 +90,8 @@ final class RunOptions {
   final int apiPort;
   final bool dryRun;
 
-  /// `run --service`: the Windows service started by WinSW (decision 009).
+  /// `run --service`: the installed engine, started by its Windows service
+  /// (WinSW, decision 009) or its LaunchDaemon.
   final bool service;
 
   /// Verbosity level of the daemon log.
@@ -159,7 +159,7 @@ Future<int> runEngine(
   if (options.dryRun == options.service) {
     err.writeln(
       'Préciser le mode : « run --dry-run » (mode utilisateur, sans rien '
-      'modifier) ou « run --service » (service Windows, lancé par WinSW).',
+      'modifier) ou « run --service » (moteur installé).',
     );
     return 64;
   }
