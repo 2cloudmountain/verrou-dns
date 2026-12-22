@@ -295,6 +295,20 @@ void main() {
       expect(services.calls, isEmpty);
     });
 
+    test('an `uninstalling` file left behind is deleted and the guard works '
+        'again (2026-12-22)', () async {
+      services.states[engine()] = ServiceState.stopped;
+      layout.dataPaths.uninstalling
+        ..createSync(recursive: true)
+        ..writeAsStringSync('')
+        ..setLastModifiedSync(
+          DateTime.now().subtract(const Duration(minutes: 16)),
+        );
+      await guard.check(VerrouService.engine);
+      expect(layout.dataPaths.uninstalling.existsSync(), isFalse);
+      expect(services.states[engine()], ServiceState.running);
+    });
+
     test('reinstalls a missing service from the spare copies', () async {
       spareCopies();
       winswRegisters();

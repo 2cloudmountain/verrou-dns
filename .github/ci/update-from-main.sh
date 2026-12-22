@@ -61,6 +61,8 @@ new_shows() { "$new" block show "$1" 2>&1 | grep -q "$2"; }
 removal_refused() {
   "$new" block update upd --remove-domain example.org 2>&1 | grep -q LOCK_FORBIDS_REMOVAL
 }
+no_marker() { [ ! -e "$marker" ]; }
+plist_has_limit() { grep -q NumberOfFiles "$plist"; }
 no_jobs() { ! launchctl print system/com.verroudns.dev.daemon >/dev/null 2>&1; }
 
 # `fri=18:30-19:30`, local time, from 3 h from now.
@@ -88,9 +90,21 @@ check "main runs" wait_for 90 has_version 1
 check "block added on V1" old_ok block add --id upd --name Essai --domain example.org
 check "lock added on V1" old_ok lock add upd --for 10m
 
+# The owner's Mac on 2026-12-22: an `uninstalling` file left behind had
+# stopped the guardians, so the plists kept the default limit of open files.
+marker="$data/uninstalling"
+plist=/Library/LaunchDaemons/com.verroudns.dev.daemon.plist
+touch "$marker"
+touch -t "$(date -v-1H +%Y%m%d%H%M)" "$marker"
+/usr/libexec/PlistBuddy -c "Delete :SoftResourceLimits" "$plist"
+
 check "update to this branch queued by V1" old_ok update build/release-new
 check "build 2 runs after the delay" wait_for 240 has_version 2
 check "build 2 confirmed" wait_for 90 log_has "0.0.1+2 validée"
+
+check "stale uninstalling file deleted" wait_for 30 no_marker
+check "plist repaired by the guardian" wait_for 30 plist_has_limit
+check "engine raised its own limit" grep -q "Fichiers ouverts autorisés : 4096" "$data/logs/engine.log"
 
 check "lock kept after the migration" locked
 check "lock until a date (mode B) kept" new_shows upd "Verrou : verrouillé jusqu"

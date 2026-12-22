@@ -46,6 +46,10 @@ abstract interface class DnsControl {
   /// immediately to the NextDNS upstream when they change.
   void useNextDnsAddresses(List<String> addresses);
 
+  /// The network changed: the next queries open new connections instead of
+  /// waiting on ones that may be dead. Calls in flight are left alone.
+  void resetConnections();
+
   Future<void> close();
 }
 
@@ -107,7 +111,7 @@ final class ResolverDnsControl implements DnsControl {
   /// Periodic reminder when the exact same DoH error keeps happening.
   final Duration repeatErrorLogInterval;
 
-  late DnsUpstream _nextDns;
+  late _Observed _nextDns;
   String? _profileId;
   DnsUpstream? _fallback;
   List<String> _knownIps;
@@ -172,6 +176,13 @@ final class ResolverDnsControl implements DnsControl {
 
   @override
   void clearCache() => resolver.clearCache();
+
+  @override
+  void resetConnections() {
+    for (final upstream in [_nextDns._inner, ?_fallback]) {
+      if (upstream is DohUpstream) upstream.resetConnections();
+    }
+  }
 
   @override
   Future<bool> probeNextDns() => _answers(_nextDns);

@@ -21,6 +21,7 @@ final class DohUpstream implements DnsUpstream {
     this.onServerTime,
     SecurityContext? securityContext,
     this.debugLog,
+    this.now = _systemNow,
   }) : connector = BootstrapConnector(
          addresses: endpoint.bootstrapIps,
          timeoutPerAddress: timeoutPerAddress ?? const Duration(seconds: 2),
@@ -32,6 +33,8 @@ final class DohUpstream implements DnsUpstream {
 
   static const _mediaType = 'application/dns-message';
   static const _maxResponseLength = 65535;
+  static const _idleTimeout = Duration(seconds: 30);
+  static DateTime _systemNow() => const RealSystemClock().now();
 
   final DohEndpoint endpoint;
   final Duration timeout;
@@ -46,6 +49,10 @@ final class DohUpstream implements DnsUpstream {
   late HttpClient _client;
   bool _closed = false;
 
+  /// System time, which goes on while the machine sleeps, unlike timers.
+  final DateTime Function() now;
+  DateTime? _lastUse;
+
   /// Clients replaced after a failure, force-closed once their in-flight
   /// calls had [timeout] to finish (or at [close]).
   final _retired = <HttpClient>{};
@@ -55,7 +62,7 @@ final class DohUpstream implements DnsUpstream {
     // Straight to the bootstrap IPs, never through a proxy.
     ..findProxy = ((_) => 'DIRECT')
     ..connectionTimeout = timeout
-    ..idleTimeout = const Duration(seconds: 30)
+    ..idleTimeout = _idleTimeout
     ..maxConnectionsPerHost = 8
     ..connectionFactory = connector.call;
 
@@ -68,6 +75,7 @@ final class DohUpstream implements DnsUpstream {
   /// attempts share [timeout].
   @override
   Future<Uint8List> exchange(Uint8List query) async {
+    _dropConnectionsAfterSleep();
     final elapsed = Stopwatch()..start();
     try {
       return await _attempt(query, timeout);
@@ -108,15 +116,33 @@ final class DohUpstream implements DnsUpstream {
     }
   }
 
-  /// Drops idle pooled sockets after a transport or timeout failure (for
-  /// instance after a VPN or route change) without aborting in-flight calls.
-  /// The old client is force-closed after [timeout]: by then every call on
-  /// it has ended (each has at most [timeout]), and anything still open
-  /// there is a leftover.
+  /// After a sleep, the pooled connections are probably dead, but their idle
+  /// timers slept too: the first queries would each wait [timeout] on them.
+  /// No connection may be reused after [_idleTimeout] of real time.
+  void _dropConnectionsAfterSleep() {
+    final time = now();
+    final last = _lastUse;
+    _lastUse = time;
+    if (last != null && time.difference(last).abs() > _idleTimeout) {
+      resetConnections();
+    }
+  }
+
+  /// The next queries use new connections (network change, wake). Calls in
+  /// flight are left alone.
+  void resetConnections() => _resetClientIfSame(_client);
+
+  /// Stops using the pooled sockets of [failed], for instance after a
+  /// transport failure or a timeout, without aborting in-flight calls. It is
+  /// force-closed after [timeout]: by then every call on it has ended (each
+  /// has at most [timeout]), and anything still open there is a leftover.
+  ///
+  /// Not closed at once, even without `force`: that cancels the connections
+  /// being opened, so one failed query made the others fail with it
+  /// ("connection cancelled", 2026-12-22).
   void _resetClientIfSame(HttpClient failed) {
     if (_closed || !identical(_client, failed)) return;
     _client = _newClient();
-    failed.close();
     _retired.add(failed);
     Timer(timeout, () {
       if (_retired.remove(failed)) failed.close(force: true);

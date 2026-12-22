@@ -98,6 +98,7 @@ final class FakeDns implements DnsControl {
   bool profileSet = false;
   Set<String>? filter;
   int cacheClears = 0;
+  int connectionResets = 0;
   String? fallbackLabel;
   bool nextDnsAnswers = true;
   int referencePointsReachable = 0;
@@ -132,6 +133,9 @@ final class FakeDns implements DnsControl {
 
   @override
   void clearCache() => cacheClears++;
+
+  @override
+  void resetConnections() => connectionResets++;
 
   @override
   Future<bool> probeNextDns() async {

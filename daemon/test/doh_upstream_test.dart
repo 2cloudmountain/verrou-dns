@@ -98,6 +98,42 @@ void main() {
       expect(ports, hasLength(1));
     });
 
+    test('uses a new connection after a sleep (real time went on, timers did '
+        'not) and after resetConnections', () async {
+      var now = DateTime.utc(2026, 12, 22, 1);
+      final upstream = DohUpstream(endpoint, now: () => now);
+      addTearDown(upstream.close);
+      Future<int> port() async {
+        await upstream.exchange(buildQuery('example.com', DnsType.a));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        return requests.last.connectionInfo!.remotePort;
+      }
+
+      final first = await port();
+      expect(await port(), first);
+      now = now.add(const Duration(minutes: 17));
+      final second = await port();
+      expect(second, isNot(first));
+      upstream.resetConnections();
+      expect(await port(), isNot(second));
+    });
+
+    test('a reset leaves the calls in flight alone', () async {
+      delay = const Duration(milliseconds: 200);
+      final logs = <String>[];
+      final upstream = DohUpstream(endpoint, debugLog: logs.add);
+      addTearDown(upstream.close);
+      final calls = [
+        for (var i = 0; i < 4; i++)
+          upstream.exchange(buildQuery('example.com', DnsType.a)),
+      ];
+      upstream.resetConnections();
+      await Future.wait(calls);
+      // None was cancelled, then tried again.
+      expect(logs, isNot(contains(contains('retrying'))));
+      expect(requests, hasLength(4));
+    });
+
     test('an HTTP error is an UpstreamException', () async {
       status = 503;
       final upstream = DohUpstream(endpoint);

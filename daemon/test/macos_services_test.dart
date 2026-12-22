@@ -285,6 +285,24 @@ void main() {
       expect(mac.calls, isEmpty);
     });
 
+    test('an `uninstalling` file left behind is deleted and the guard works '
+        'again (2026-12-22)', () async {
+      // As on the owner's Mac: a plist written by an older version.
+      File(layout.plistPath(LaunchdJob.engine)).writeAsStringSync('<old/>');
+      layout.dataPaths.uninstalling
+        ..createSync(recursive: true)
+        ..writeAsStringSync('')
+        ..setLastModifiedSync(
+          DateTime.now().subtract(const Duration(minutes: 16)),
+        );
+      await guard.check(LaunchdJob.engine);
+      expect(layout.dataPaths.uninstalling.existsSync(), isFalse);
+      expect(logs, contains(contains('oublié')));
+      expect(
+        File(layout.plistPath(LaunchdJob.engine)).readAsStringSync(),
+        launchdPlist(LaunchdJob.engine, layout),
+      );
+    });
     test('a missing spare copy is logged, never thrown', () async {
       File(layout.installedExecutable).deleteSync();
       File(layout.spareExecutable).deleteSync();

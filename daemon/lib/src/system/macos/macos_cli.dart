@@ -15,8 +15,10 @@ import 'package:verroudns_daemon/src/system/macos/macos_layout.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_system_adapter.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_tools.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_uninstaller.dart';
+import 'package:verroudns_daemon/src/system/open_file_limit.dart';
 import 'package:verroudns_daemon/src/system/protected_domains.dart';
 import 'package:verroudns_daemon/src/system/system_adapter.dart';
+import 'package:verroudns_daemon/src/system/uninstall_marker.dart';
 import 'package:verroudns_daemon/src/update/release_installer.dart';
 import 'package:verroudns_daemon/src/update/update_manager.dart';
 
@@ -196,6 +198,7 @@ Future<int> macUninstall({
 /// 5 s (decision 011 §5).
 Future<int> macGuardian({required StringSink out}) async {
   restrictUmask();
+  raiseOpenFileLimit();
   final layout = MacLayout();
   void log(String message) =>
       out.writeln('${formatInstant(const RealSystemClock().now())}  $message');
@@ -228,7 +231,12 @@ Future<int> macGuardian({required StringSink out}) async {
     busy = true;
     try {
       await guard.check(LaunchdJob.engine);
-      if (!layout.dataPaths.uninstalling.existsSync()) await watch.check(log);
+      if (!uninstallInProgress(
+        layout.dataPaths,
+        now: const RealSystemClock().now(),
+      )) {
+        await watch.check(log);
+      }
     } finally {
       busy = false;
     }

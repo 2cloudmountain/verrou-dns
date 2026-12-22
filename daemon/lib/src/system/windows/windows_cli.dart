@@ -9,6 +9,7 @@ import 'package:verroudns_daemon/src/storage/client_token.dart';
 import 'package:verroudns_daemon/src/system/command_runner.dart';
 import 'package:verroudns_daemon/src/system/protected_domains.dart';
 import 'package:verroudns_daemon/src/system/system_adapter.dart';
+import 'package:verroudns_daemon/src/system/uninstall_marker.dart';
 import 'package:verroudns_daemon/src/system/windows/ip_helper.dart';
 import 'package:verroudns_daemon/src/system/windows/registry.dart';
 import 'package:verroudns_daemon/src/system/windows/service_guard.dart';
@@ -193,7 +194,12 @@ Future<int> windowsGuardian({required StringSink out}) async {
     busy = true;
     try {
       await guard.check(VerrouService.engine);
-      if (!layout.dataPaths.uninstalling.existsSync()) await watch.check(log);
+      if (!uninstallInProgress(
+        layout.dataPaths,
+        now: const RealSystemClock().now(),
+      )) {
+        await watch.check(log);
+      }
     } finally {
       busy = false;
     }
