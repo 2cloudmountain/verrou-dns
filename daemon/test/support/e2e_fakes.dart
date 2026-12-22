@@ -7,7 +7,6 @@ import 'package:verroudns_daemon/src/e2e/macos_scenario.dart';
 import 'package:verroudns_daemon/src/e2e/rescue.dart';
 import 'package:verroudns_daemon/src/e2e/snapshot.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_layout.dart';
-import 'package:verroudns_daemon/src/system/macos/macos_system_adapter.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_tools.dart';
 import 'package:verroudns_daemon/src/system/public_resolvers.dart';
 import 'package:verroudns_daemon/src/system/windows/winsw.dart';
@@ -1199,18 +1198,11 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
         );
       }
       if (!faults.contains('no-resolver-repair')) {
-        final toRename = <String>[];
-        for (final MapEntry(:key, :value) in resolverFiles.entries) {
-          if (key.contains(MacSystemAdapter.offSuffix)) continue;
-          final targetsBlocked = blocked.any(
+        resolverFiles.removeWhere(
+          (key, value) => blocked.any(
             (d) => key == d || key.endsWith('.$d') || value.contains(d),
-          );
-          if (targetsBlocked) toRename.add(key);
-        }
-        for (final name in toRename) {
-          final content = resolverFiles.remove(name)!;
-          resolverFiles['$name${MacSystemAdapter.offSuffix}'] = content;
-        }
+          ),
+        );
       }
     }
   }
@@ -1748,11 +1740,7 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
   @override
   Future<void> removeResolverFiles(List<String> prefixes) async {
     commands.add('resolver clean ${prefixes.join(',')}');
-    resolverFiles.removeWhere(
-      (name, _) => prefixes.any(
-        (p) => name == p || name.startsWith('$p${MacSystemAdapter.offSuffix}'),
-      ),
-    );
+    resolverFiles.removeWhere((name, _) => prefixes.contains(name));
   }
 
   @override

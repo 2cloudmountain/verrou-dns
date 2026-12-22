@@ -225,6 +225,7 @@ void main() {
         'LPort=1|',
         'LA4=10.9.9.9|',
         'IFType=RemoteAccess|',
+        'Platform=2:6:1|',
       ]) {
         storeRules();
         registry.set(
@@ -312,6 +313,19 @@ void main() {
       );
 
       expect(adapter.firewallRules().keys, ['VerrouDNS-dev-DNS-TCP']);
+    });
+
+    test('warns while the Windows firewall is off', () async {
+      storeRules();
+      const profile =
+          '${WindowsSystemAdapter.firewallPolicyPath}\\PublicProfile';
+      registry.set(profile, 'EnableFirewall', 0);
+      await adapter.enforce();
+      expect(adapter.warning, contains('désactivé'));
+
+      registry.set(profile, 'EnableFirewall', 1);
+      await adapter.enforce();
+      expect(adapter.warning, isNull);
     });
 
     test('sets the browser policies', () async {
@@ -434,6 +448,43 @@ void main() {
         isFalse,
       );
       expect(registry.keyExists(r'SOFTWARE\Policies\Mozilla'), isFalse);
+    });
+
+    test('restore also covers the adapters that are unplugged', () async {
+      await adapter.backupDns();
+      await adapter.enforce();
+      network.list.removeWhere((a) => a.guid == ethernet || a.guid == wifi);
+
+      await adapter.restore();
+
+      expect(registry.read(v4(ethernet), 'NameServer'), '');
+      expect(registry.read(v6(ethernet), 'NameServer'), '');
+      expect(registry.read(v4(wifi), 'NameServer'), '45.90.28.0,45.90.30.0');
+    });
+
+    test('loopback left by an interrupted removal is not put back', () async {
+      registry
+        ..set(v4(ethernet), 'NameServer', '127.0.0.1')
+        ..set(v6(ethernet), 'NameServer', '::1');
+      await adapter.backupDns();
+      await adapter.enforce();
+      await adapter.restore();
+      expect(registry.read(v4(ethernet), 'NameServer'), '');
+      expect(registry.read(v6(ethernet), 'NameServer'), '');
+    });
+
+    test('browser policies set before the installation come back', () async {
+      const chrome = r'SOFTWARE\Policies\Google\Chrome';
+      const firefox = r'SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS';
+      registry
+        ..set(chrome, 'DnsOverHttpsMode', 'secure')
+        ..set(firefox, 'Enabled', 1);
+      await adapter.backupDns();
+      await adapter.enforce();
+      await adapter.restore();
+      expect(registry.read(chrome, 'DnsOverHttpsMode'), 'secure');
+      expect(registry.read(firefox, 'Enabled'), 1);
+      expect(registry.read(firefox, 'Locked'), isNull);
     });
 
     test('restore keeps the other policies of a browser', () async {

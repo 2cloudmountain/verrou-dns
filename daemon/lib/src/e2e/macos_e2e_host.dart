@@ -1379,10 +1379,7 @@ Future<void> _removeResolverFiles(Directory dir, List<String> prefixes) async {
   for (final entry in dir.listSync(followLinks: false)) {
     if (entry is Directory) continue;
     final name = MacE2eHost._name(entry);
-    final matches = prefixes.any(
-      (p) => name == p || name.startsWith('$p${MacSystemAdapter.offSuffix}'),
-    );
-    if (matches) await entry.delete();
+    if (prefixes.contains(name)) await entry.delete();
   }
 }
 
