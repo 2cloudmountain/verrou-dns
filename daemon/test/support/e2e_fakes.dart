@@ -50,6 +50,13 @@ final class FakeMachine implements E2eHost, RescueHost, WindowsE2eOps {
   String? binaryVersion = 'verroudns 0.0.1 (dev)';
   bool companions = true;
 
+  /// Answers before this machine does, `null` to let it answer.
+  CommandOutcome? Function(List<String> arguments)? onCommand;
+  DnsProbe? Function(String name)? onQuery;
+
+  /// Addresses that refuse every connection.
+  final Set<String> unreachable = {};
+
   // --- Machine state ---------------------------------------------------------
 
   DateTime clock = DateTime(2026, 12, 8, 14);
@@ -345,6 +352,7 @@ final class FakeMachine implements E2eHost, RescueHost, WindowsE2eOps {
   @override
   Future<CommandOutcome> verroudns(List<String> arguments) async {
     commands.add('verroudns ${arguments.join(' ')}');
+    if (onCommand?.call(arguments) case final outcome?) return outcome;
     if (_lockOptions(arguments) case final outcome?) return outcome;
     final line = arguments.join(' ');
     switch (arguments.first) {
@@ -531,12 +539,13 @@ final class FakeMachine implements E2eHost, RescueHost, WindowsE2eOps {
     if (_isBlocked(name)) {
       return const DnsProbe(rcode: DnsRcode.nxDomain, addresses: []);
     }
+    if (onQuery?.call(name) case final probe?) return probe;
     return const DnsProbe(rcode: DnsRcode.noError, addresses: ['1.2.3.4']);
   }
 
   @override
   Future<bool> tcpOpens(String address, int port, Duration timeout) async =>
-      !installed;
+      !installed && !unreachable.contains(address);
 
   @override
   Future<String?> httpsError(String url) async =>
@@ -1694,9 +1703,7 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
       return _out(_fakeToken);
     }
     if (executable == '/usr/bin/curl') {
-      if (arguments.contains(MacosBypassScenario.unlistedDohUrl) ||
-          !installed ||
-          faults.contains('doh-not-blocked')) {
+      if (!installed || faults.contains('doh-not-blocked')) {
         return _out('');
       }
       return _err(7, 'curl: (7) Failed to connect');

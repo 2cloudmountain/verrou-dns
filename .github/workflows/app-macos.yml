@@ -12,6 +12,7 @@ on:
       - app/**
       - packages/core/**
       - daemon/lib/src/api/**
+      - daemon/lib/src/bypass/**
       - daemon/lib/src/engine/**
       - tool/app_e2e.dart
       - .github/workflows/app-macos.yml

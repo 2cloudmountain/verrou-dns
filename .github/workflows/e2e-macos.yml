@@ -19,14 +19,14 @@ on:
       scenario:
         description: >-
           all, or a comma-separated list of run, bypass, options,
-          coupure, update-from-main
+          filtrage, coupure, update-from-main
         default: all
 
 permissions:
   contents: read
 
 concurrency:
-  group: e2e-macos-${{ github.ref }}
+  group: e2e-macos-${{ github.ref }}-${{ inputs.scenario || 'all' }}
   cancel-in-progress: false
 
 jobs:
@@ -34,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        command: [run, bypass, options, coupure]
+        command: [run, bypass, options, filtrage, coupure]
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -103,14 +103,19 @@ jobs:
           path: build/e2e
           if-no-files-found: warn
 
-  # Update from the delivered V1 (`main`, state schema 1) to this branch
-  # under a lock: same scenario as the Windows job (update-from-main.ps1).
+  # Update from the delivered V1 (`main`, NextDNS) to this branch under a
+  # lock, failed then successful: same scenario as the Windows job
+  # (update-from-main.ps1). Only these two jobs use NextDNS, with the same
+  # profile: one at a time.
   update-from-main:
     if: >-
       ${{ (inputs.scenario || 'all') == 'all' ||
       contains(format(',{0},', inputs.scenario), ',update-from-main,') }}
     runs-on: macos-latest
     timeout-minutes: 45
+    concurrency:
+      group: nextdns-profile
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
 
@@ -131,8 +136,10 @@ jobs:
 
       - name: update-from-main.sh
         timeout-minutes: 35
+        env:
+          NEXTDNS_API_KEY: ${{ secrets.NEXTDNS_API_KEY }}
         run: |
-          sudo env PATH="$PATH" GITHUB_ACTIONS=true MAIN_SRC="$PWD/main-src" \
+          sudo --preserve-env=NEXTDNS_API_KEY env PATH="$PATH" GITHUB_ACTIONS=true MAIN_SRC="$PWD/main-src" \
             .github/ci/update-from-main.sh
 
       - name: Engine logs

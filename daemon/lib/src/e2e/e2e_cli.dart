@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:verroudns_daemon/src/e2e/e2e_host.dart';
+import 'package:verroudns_daemon/src/e2e/local_filter_ops.dart';
+import 'package:verroudns_daemon/src/e2e/local_filter_scenario.dart';
 import 'package:verroudns_daemon/src/e2e/macos_bypass_scenario.dart';
 import 'package:verroudns_daemon/src/e2e/macos_e2e_host.dart';
 import 'package:verroudns_daemon/src/e2e/macos_outage_scenario.dart';
@@ -22,6 +24,8 @@ Utilisation (PowerShell administrateur, à la racine du dépôt) :
       Campagne de contournement Windows (docs/checklists/bypass.md, section 2).
   .\build\verroudns-e2e.exe options
       Options de verrou (décision 020) : créneaux, gel, démarrages programmés.
+  .\build\verroudns-e2e.exe filtrage
+      Filtrage local (décision 024). GitHub Actions seulement.
   .\build\verroudns-e2e.exe resume
       Reprend après le redémarrage.
   .\build\verroudns-e2e.exe rescue
@@ -39,6 +43,8 @@ Utilisation (Terminal, à la racine du dépôt) :
       Campagne de contournement macOS (docs/checklists/bypass.md, section 3).
   sudo ./build/verroudns-e2e options
       Options de verrou (décision 020) : créneaux, gel, démarrages programmés.
+  sudo ./build/verroudns-e2e filtrage
+      Filtrage local (décision 024). GitHub Actions seulement.
   sudo ./build/verroudns-e2e coupure
       Serveurs DNS muets (panne du 2026-12-21, décision 023) : fuites, reprise.
   sudo ./build/verroudns-e2e proprio
@@ -79,6 +85,7 @@ Future<int> runE2eCli(
     'run' => {'--reboot'},
     'bypass' ||
     'options' ||
+    'filtrage' ||
     'coupure' ||
     'proprio' ||
     'resume' ||
@@ -90,12 +97,23 @@ Future<int> runE2eCli(
   return (command: command!, options: options);
 }
 
+/// `filtrage` changes routes or the firewall, which the rescue does not put
+/// back: disposable machines only.
+bool _refusedHere(String command, StringSink out) {
+  if (command != 'filtrage' || Platform.environment['GITHUB_ACTIONS'] != null) {
+    return false;
+  }
+  out.writeln('« filtrage » : seulement sur une machine GitHub Actions.');
+  return true;
+}
+
 Future<int> _windows(List<String> args, StringSink out) async {
   final parsed = _parse(args, {'rescue-system'});
   if (parsed == null || const {'proprio', 'coupure'}.contains(parsed.command)) {
     out.writeln(e2eUsageWindows);
     return E2eExit.refused;
   }
+  if (_refusedHere(parsed.command, out)) return E2eExit.refused;
   final layout = WindowsLayout(
     programFiles: WindowsLayout.fromEnvironment().programFiles,
     programData: WindowsLayout.fromEnvironment().programData,
@@ -154,6 +172,10 @@ Future<int> _windows(List<String> args, StringSink out) async {
     phases: switch (parsed.command) {
       'bypass' => windowsBypassPhases(host, layout),
       'options' => windowsOptionsPhases(host, layout),
+      'filtrage' => LocalFilterScenario(
+        WindowsScenario(host, layout),
+        WindowsLocalFilterOps(host),
+      ).phases(),
       _ => windowsPhases(host, layout),
     },
     build: build,
@@ -169,6 +191,7 @@ Future<int> _mac(List<String> args, StringSink out) async {
     out.writeln(e2eUsageMac);
     return E2eExit.refused;
   }
+  if (_refusedHere(parsed.command, out)) return E2eExit.refused;
   final layout = MacLayout(dev: true);
   final self = File(Platform.resolvedExecutable);
 
@@ -231,6 +254,10 @@ Future<int> _mac(List<String> args, StringSink out) async {
         'coupure' => macosOutagePhases(MacosBypassOps(host), layout),
         'proprio' => macosOwnerPhases(MacosBypassOps(host), layout),
         'options' => macOptionsPhases(host, layout),
+        'filtrage' => LocalFilterScenario(
+          MacScenario(host, layout),
+          MacLocalFilterOps(host),
+        ).phases(),
         _ => macPhases(host, layout),
       },
       build: build,

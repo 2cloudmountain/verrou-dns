@@ -5,6 +5,12 @@ name: e2e-windows
 
 on:
   workflow_dispatch:
+    inputs:
+      scenario:
+        description: >-
+          all, or a comma-separated list of run, options, filtrage, bypass,
+          update, update-from-main
+        default: all
   # About 8 min a run (16 min of the private repo's quota, Windows counts
   # double): only when the engine, core or this workflow changes.
   push:
@@ -21,11 +27,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: e2e-windows-${{ github.ref }}
+  group: e2e-windows-${{ github.ref }}-${{ inputs.scenario || 'all' }}
   cancel-in-progress: false
 
 jobs:
   e2e:
+    if: >-
+      ${{ (inputs.scenario || 'all') == 'all' ||
+      contains(format(',{0},', inputs.scenario), ',run,') }}
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:
@@ -85,6 +94,9 @@ jobs:
   # Lock options (decision 020): during the time ranges, freeze, scheduled
   # starts, on the real system, then a forced uninstall.
   options:
+    if: >-
+      ${{ (inputs.scenario || 'all') == 'all' ||
+      contains(format(',{0},', inputs.scenario), ',options,') }}
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:
@@ -129,7 +141,60 @@ jobs:
             C:/ProgramData/VerrouDNS-dev/logs
           if-no-files-found: warn
 
+  # Local filter (decision 024): real list, « Mon VPN », lost list, refused
+  # installation, Cloudflare then Google.
+  filtrage:
+    if: >-
+      ${{ (inputs.scenario || 'all') == 'all' ||
+      contains(format(',{0},', inputs.scenario), ',filtrage,') }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Flutter (stable)
+        run: |
+          git clone --quiet --depth 1 --branch stable https://github.com/flutter/flutter.git C:\flutter
+          Add-Content $env:GITHUB_PATH 'C:\flutter\bin'
+          Add-Content $env:GITHUB_PATH 'C:\flutter\bin\cache\dart-sdk\bin'
+          C:\flutter\bin\flutter.bat --version
+
+      - name: WinSW v2.12.0 (checked by the build)
+        run: |
+          Invoke-WebRequest -UseBasicParsing `
+            -Uri https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW-x64.exe `
+            -OutFile third_party\winsw\WinSW-x64.exe
+
+      - name: Dependencies
+        run: flutter pub get
+
+      - name: Dev build
+        run: dart run tool/build.dart dev
+
+      - name: Local filter scenario
+        timeout-minutes: 30
+        run: |
+          .\build\verroudns-e2e.exe filtrage
+          $code = $LASTEXITCODE
+          Write-Output "verroudns-e2e filtrage exit code: $code"
+          exit $code
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-windows-filtrage
+          path: |
+            build/e2e
+            C:/ProgramData/VerrouDNS-dev/logs
+          if-no-files-found: warn
+
   bypass:
+    if: >-
+      ${{ (inputs.scenario || 'all') == 'all' ||
+      contains(format(',{0},', inputs.scenario), ',bypass,') }}
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:
@@ -188,6 +253,9 @@ jobs:
   # under a lock, cancel, downgrade refused, rollback by the guardian, kill
   # switch.
   update:
+    if: >-
+      ${{ (inputs.scenario || 'all') == 'all' ||
+      contains(format(',{0},', inputs.scenario), ',update,') }}
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:
@@ -244,11 +312,18 @@ jobs:
           path: C:/ProgramData/VerrouDNS-dev/logs
           if-no-files-found: warn
 
-  # Update from the delivered V1 (`main`, state schema 1) to this branch
-  # (state schema 2) under a lock: the path of a real Mac.
+  # Update from the delivered V1 (`main`, NextDNS) to this branch under a
+  # lock, failed then successful: the path of a real Mac. Shares a NextDNS
+  # profile with the macOS job: one at a time.
   update-from-main:
+    if: >-
+      ${{ (inputs.scenario || 'all') == 'all' ||
+      contains(format(',{0},', inputs.scenario), ',update-from-main,') }}
     runs-on: windows-latest
     timeout-minutes: 45
+    concurrency:
+      group: nextdns-profile
+      cancel-in-progress: false
     defaults:
       run:
         shell: powershell
@@ -293,6 +368,8 @@ jobs:
 
       - name: Update from main under a lock
         timeout-minutes: 30
+        env:
+          NEXTDNS_API_KEY: ${{ secrets.NEXTDNS_API_KEY }}
         run: |
           & .\.github\ci\update-from-main.ps1
           exit $LASTEXITCODE

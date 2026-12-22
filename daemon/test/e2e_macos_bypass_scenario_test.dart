@@ -185,7 +185,7 @@ void main() {
         text,
         contains('M-5 : DoH personnalisé https://1.1.1.1/dns-query sans effet'),
       );
-      expect(text, contains('contournement attendu (limite assumée)'));
+      expect(text, contains('https://doh.libredns.gr/dns-query sans effet'));
       expect(text, contains('M-6 : DNS du nouveau service « VerrouEssai »'));
       expect(
         text,

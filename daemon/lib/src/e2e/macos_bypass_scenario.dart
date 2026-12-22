@@ -85,8 +85,9 @@ final class MacosBypassScenario {
     'https://$unmaskedResolver/dns-query',
     'https://dns.google/dns-query',
     'https://dns.quad9.net/dns-query',
+    // Unknown to `pf`: only the anti-bypass list blocks its name.
+    'https://doh.libredns.gr/dns-query',
   ];
-  static const unlistedDohUrl = 'https://doh.libredns.gr/dns-query';
   static const testService = 'VerrouEssai';
   static const vpnServiceId = 'VERROU-ESSAI-VPN';
   static const vpnDns = '10.64.0.1';
@@ -738,17 +739,6 @@ final class MacosBypassScenario {
         detail: r.tail(2),
       );
     }
-    final limit = ctx.keep(
-      'curl --doh-url $unlistedDohUrl',
-      await _curlWithDoh(unlistedDohUrl),
-    );
-    ctx.ok(
-      'M-5 : DoH absent de la liste ($unlistedDohUrl), contournement '
-      'attendu (limite assumée)',
-      limit.ok
-          ? '${E2eScenario.testDomain} ouvert (contourné)'
-          : 'bloqué quand même : ${limit.tail(1)}',
-    );
     await basicControl(ctx, 'M-5');
   }
 
