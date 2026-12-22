@@ -37,6 +37,7 @@ import 'package:verroudns_daemon/src/system/macos/macos_cli.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_host.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_layout.dart';
 import 'package:verroudns_daemon/src/system/macos/network_watcher.dart';
+import 'package:verroudns_daemon/src/system/open_file_limit.dart';
 import 'package:verroudns_daemon/src/system/system_adapter.dart';
 import 'package:verroudns_daemon/src/system/windows/dpapi.dart';
 import 'package:verroudns_daemon/src/system/windows/registry.dart';
@@ -176,6 +177,7 @@ Future<int> runEngine(
       ? _macHost(systemClock)
       : _windowsHost(systemClock);
   final paths = host.paths;
+  final openFiles = options.service ? raiseOpenFileLimit() : null;
 
   final EngineConfig config;
   try {
@@ -407,6 +409,9 @@ Future<int> runEngine(
       'run',
       'API locale : 127.0.0.1:${api.port}. Données : ${paths.directory.path}',
     );
+  if (openFiles != null) {
+    logger.info('run', 'Fichiers ouverts autorisés : $openFiles.');
+  }
   await engine.start();
   try {
     final confirmed = await engine.confirmUpdateStartup();
@@ -587,7 +592,7 @@ _Host _macHost(SystemClock systemClock) {
       });
       // Network change, wake, VPN: enforce at once (decision 011 §4).
       final watcher = NetworkWatcher(
-        onChange: () => unawaited(engine.enforceSystem()),
+        onChange: () => unawaited(engine.networkChanged()),
         log: log,
       );
       unawaited(watcher.start());

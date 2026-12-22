@@ -458,6 +458,10 @@ abstract interface class MacosE2eOps implements MacE2eOps, MacosExtraOps {
   /// Sends `SIGKILL` to the engine process only, leaving the guardian alive.
   Future<CommandOutcome> killEngineOnly();
 
+  /// The engine process and how many files and sockets it has open (`lsof`),
+  /// `null` when it does not run.
+  Future<({int pid, int count})?> engineOpenFiles();
+
   // --- Network probes (M-10, M-21)
 
   /// Whether the machine has a global (non-loopback, non-link-local) IPv6

@@ -1,6 +1,8 @@
 import 'dart:io';
 
+import 'package:verroudns_core/verroudns_core.dart';
 import 'package:verroudns_daemon/src/system/file_hash.dart';
+import 'package:verroudns_daemon/src/system/uninstall_marker.dart';
 import 'package:verroudns_daemon/src/system/windows/windows_api.dart';
 import 'package:verroudns_daemon/src/system/windows/windows_layout.dart';
 import 'package:verroudns_daemon/src/system/windows/winsw.dart';
@@ -15,7 +17,7 @@ import 'package:verroudns_daemon/src/update/update_manager.dart';
 /// change without stopping the service: its registry configuration (start
 /// type, program, account), the XML of WinSW, and replaced binaries.
 ///
-/// Nothing is done while the `uninstalling` file exists.
+/// Nothing is done during an uninstallation ([uninstallInProgress]).
 final class ServiceGuard {
   ServiceGuard({
     required this.services,
@@ -24,6 +26,7 @@ final class ServiceGuard {
     this.registry,
     this.verifyWinsw = isTrustedWinsw,
     this.hashFile = sha256Of,
+    this.now = _systemNow,
     void Function(String message)? log,
   }) : _log = log ?? ((_) {});
 
@@ -40,6 +43,10 @@ final class ServiceGuard {
   /// SHA-256 of a file, `null` when it cannot be read (replaceable in
   /// tests).
   final Future<String?> Function(File file) hashFile;
+
+  /// System time, compared with the date of the `uninstalling` file.
+  final DateTime Function() now;
+  static DateTime _systemNow() => const RealSystemClock().now();
   final void Function(String message) _log;
 
   static const interval = Duration(seconds: 5);
@@ -60,7 +67,7 @@ final class ServiceGuard {
   /// One check of [target]. Never throws: failures are logged and retried
   /// at the next check.
   Future<void> check(VerrouService target) async {
-    if (layout.dataPaths.uninstalling.existsSync()) return;
+    if (uninstallInProgress(layout.dataPaths, now: now(), log: _log)) return;
     final name = target.nameIn(layout);
     try {
       final state = services.query(name);

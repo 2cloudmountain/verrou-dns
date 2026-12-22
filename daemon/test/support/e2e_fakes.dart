@@ -1070,6 +1070,7 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
   bool isAdmin;
   final Map<String, String> env;
   final Set<String> faults = {};
+  String engineLog = 'Fichiers ouverts autorisés : 4096.\n';
   String? binaryVersion = 'verroudns 0.0.1 (dev)';
   List<String> competing = [];
   List<String> vpns = [];
@@ -1134,6 +1135,8 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
   String zone = 'Europe/Paris';
   bool networkTime = true;
   bool nextDnsCut = false;
+  int testAnchorLoads = 0;
+  String testAnchorRules = '';
   DateTime? nextDnsCutSince;
   bool ytDlpInstalled = true;
   Duration sleepLength = const Duration(seconds: 61);
@@ -1816,6 +1819,21 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
     return _out('');
   }
 
+  /// Open files of the engine: more while NextDNS is silent; with the fault
+  /// `descriptor-leak`, never given back.
+  @override
+  Future<({int pid, int count})?> engineOpenFiles() async {
+    if (!running || engineKilled || processesKilled) return null;
+    final restarted = faults.contains('engine-restarts') && testAnchorLoads > 1;
+    return (
+      pid: restarted ? 501 : 500,
+      count:
+          40 +
+          (nextDnsCut ? 30 : 0) +
+          (faults.contains('descriptor-leak') ? 60 * testAnchorLoads : 0),
+    );
+  }
+
   @override
   Future<bool> hasIpv6() async => faults.contains('has-ipv6');
 
@@ -1898,6 +1916,11 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
     if (path.endsWith('admin.token')) {
       return files[layout.dataDir] == true ? _fakeAdminToken : null;
     }
+    if (path == layout.dataPaths.bootstrap.path) {
+      return '{"schemaVersion": 1, "hosts": '
+          '{"dns.nextdns.io": ["192.0.2.1"], "api.nextdns.io": ["192.0.2.2"]}}';
+    }
+    if (path == layout.jobLog(LaunchdJob.engine)) return engineLog;
     return null;
   }
 
@@ -2048,6 +2071,8 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
   Future<CommandOutcome> loadTestAnchor(String rules) async {
     commands.add('pfctl test anchor load');
     nextDnsCut = true;
+    testAnchorLoads++;
+    testAnchorRules = rules;
     nextDnsCutSince = clock;
     return _out('');
   }

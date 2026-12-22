@@ -19,7 +19,7 @@ on:
       scenario:
         description: >-
           all, or a comma-separated list of run, bypass, options,
-          update-from-main
+          coupure, update-from-main
         default: all
 
 permissions:
@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        command: [run, bypass, options]
+        command: [run, bypass, options, coupure]
     runs-on: macos-latest
     timeout-minutes: 60
     steps:

@@ -906,6 +906,13 @@ final class Engine {
     if (changed) _emitState();
   }
 
+  /// The network changed (macOS watcher: new network, wake, VPN): new
+  /// connections to NextDNS, and the system settings applied at once.
+  Future<void> networkChanged() {
+    if (!_closed && !_uninstalling) dns.resetConnections();
+    return enforceSystem();
+  }
+
   Future<void>? _enforcing;
   bool _enforceAgain = false;
 

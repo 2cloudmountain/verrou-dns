@@ -1,8 +1,11 @@
 import 'dart:io';
 
+import 'package:verroudns_core/verroudns_core.dart';
 import 'package:verroudns_daemon/src/system/command_runner.dart';
 import 'package:verroudns_daemon/src/system/file_hash.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_layout.dart';
+import 'package:verroudns_daemon/src/system/open_file_limit.dart';
+import 'package:verroudns_daemon/src/system/uninstall_marker.dart';
 import 'package:verroudns_daemon/src/update/update_manager.dart';
 
 // The two LaunchDaemons and the cross guardian on macOS (decision 011 §2
@@ -16,8 +19,8 @@ const int kLaunchctlNotFound = 113;
 /// Open files allowed to each job. launchd's default (256) was reached by
 /// a descriptor leak (2026-12-21); a leak is fixed in the code, this only
 /// gives room to bursts. Takes effect when launchd loads the plist again
-/// (install, reboot).
-const int kLaunchdNumberOfFiles = 4096;
+/// (install, reboot); [raiseOpenFileLimit] does not wait for that.
+const int kLaunchdNumberOfFiles = kOpenFileLimit;
 
 /// The plist of [job] (root:wheel 644 in `/Library/LaunchDaemons`).
 String launchdPlist(LaunchdJob job, MacLayout layout) {
@@ -130,13 +133,14 @@ final class LaunchdControl {
 /// the spare copy in the data folder) and the job loaded; a stopped job is
 /// started.
 ///
-/// Nothing is done while the `uninstalling` file exists.
+/// Nothing is done during an uninstallation ([uninstallInProgress]).
 final class LaunchdGuard {
   LaunchdGuard({
     required this.launchd,
     required this.commands,
     required this.layout,
     this.hashFile = sha256Of,
+    this.now = _systemNow,
     void Function(String message)? log,
   }) : _log = log ?? ((_) {});
 
@@ -146,6 +150,10 @@ final class LaunchdGuard {
 
   /// SHA-256 of a file, `null` when unreadable (replaceable in tests).
   final Future<String?> Function(File file) hashFile;
+
+  /// System time, compared with the date of the `uninstalling` file.
+  final DateTime Function() now;
+  static DateTime _systemNow() => const RealSystemClock().now();
   final void Function(String message) _log;
 
   static const interval = Duration(seconds: 5);
@@ -159,7 +167,7 @@ final class LaunchdGuard {
   /// One check of [target]. Never throws: failures are logged and retried
   /// at the next check.
   Future<void> check(LaunchdJob target) async {
-    if (layout.dataPaths.uninstalling.existsSync()) return;
+    if (uninstallInProgress(layout.dataPaths, now: now(), log: _log)) return;
     final label = layout.label(target);
     try {
       if (await launchd.isDisabled(label)) {

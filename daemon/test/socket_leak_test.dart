@@ -101,6 +101,32 @@ void main() {
     await silent.expectAllClosed();
   });
 
+  test('a reset does not cancel a connection being opened by another call '
+      '("connection cancelled", 2026-12-22)', () async {
+    final logs = <String>[];
+    final upstream = DohUpstream(
+      DohEndpoint(
+        label: 'Silent',
+        url: Uri.parse('https://doh.test.invalid:${silent.port}/abc123/PC'),
+        bootstrapIps: ['127.0.0.1'],
+      ),
+      timeout: const Duration(seconds: 1),
+      timeoutPerAddress: const Duration(seconds: 5),
+      debugLog: logs.add,
+    );
+    addTearDown(upstream.close);
+    final call = expectLater(
+      upstream.exchange(buildQuery('example.com', DnsType.a)),
+      throwsA(isA<UpstreamException>()),
+    );
+    await silent.waitAccepted(1);
+    upstream.resetConnections();
+    await call;
+    expect(logs, isNot(contains(contains('retrying'))));
+    expect(silent.accepted, 1);
+    await silent.expectAllClosed();
+  });
+
   test('NextDNS API calls that time out leave no socket open', () async {
     final transport = IoHttpTransport(
       timeout: const Duration(milliseconds: 200),

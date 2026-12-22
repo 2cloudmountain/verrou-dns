@@ -26,6 +26,17 @@ void main() {
       },
     );
 
+    test('a network change also drops the DNS connections', () async {
+      final system = _SlowSystem()..release();
+      final h = await EngineHarness.create(system: system);
+      addTearDown(h.dispose);
+
+      await h.engine.networkChanged();
+
+      expect(h.dns.connectionResets, 1);
+      expect(system.runs, 1);
+    });
+
     test('the adapter warning shows in the status', () async {
       final system = _SlowSystem()
         ..warning = 'Le résolveur par défaut du système vise 1.1.1.1'
