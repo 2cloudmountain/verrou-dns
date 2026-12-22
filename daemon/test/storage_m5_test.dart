@@ -158,6 +158,28 @@ void main() {
       expect(loaded.restoredLocks, ['a']);
     });
 
+    test('a lock with an end beats one during the slots, whichever file is '
+        'newer', () {
+      final slots = Lock(
+        until: null,
+        mode: LockMode.duringSlots,
+        exitPolicy: ExitPolicy.none(),
+        timeZone: frozenUtc,
+      );
+      for (final (newer, older) in [
+        (lockUntil(monday(18)), slots),
+        (slots, lockUntil(monday(18))),
+      ]) {
+        final merged = mergeBackupLocks(
+          EngineState(blocks: [block('a', lock: newer)]),
+          [
+            EngineState(blocks: [block('a', lock: older)]),
+          ],
+        );
+        expect(merged.state.blockById('a')!.lock!.until, monday(18));
+      }
+    });
+
     test('a lock missing from the chosen backup is put back', () {
       // The early exit or a rolled-back file removed the lock: it returns.
       // state.json was deleted (not written here).
@@ -304,6 +326,17 @@ void main() {
 
       recordDegradedEntry(paths, error, DateTime.utc(2026, 12, 4));
       expect(paths.degradedLog.readAsLinesSync(), hasLength(2));
+    });
+
+    test('the reason of a refused file quotes none of its content', () {
+      paths.state.writeAsStringSync('{"domains": ["secret.example" ');
+      final error = unreadable(StateStore(paths));
+
+      recordDegradedEntry(paths, error, DateTime.utc(2026, 12, 3));
+
+      expect(paths.degradedLog.readAsStringSync(), isNot(contains('secret')));
+      expect(error.message, isNot(contains('secret')));
+      expect(error.message, contains('position'));
     });
 
     test('DegradedSinceStore keeps the earliest date', () async {

@@ -753,8 +753,7 @@ final class WindowsSystemAdapter implements SystemAdapter {
         if (targeted.isEmpty) continue;
         registry.deleteKey(rulePath);
         final message =
-            'NRPT : règle $rule supprimée (${namespaces.join(', ')} : '
-            'domaine verrouillé)';
+            'NRPT : règle $rule supprimée (elle visait un domaine verrouillé)';
         applied.add(message);
         log?.call(message);
       } on Object catch (e) {

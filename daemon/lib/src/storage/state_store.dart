@@ -82,8 +82,7 @@ typedef LoadedState = ({
       } else {
         final current = blocks[index];
         final currentLock = current.lock;
-        if (currentLock != null &&
-            !_endsLater(_effectiveEnd(lock), _effectiveEnd(currentLock))) {
+        if (currentLock != null && !_isStronger(lock, currentLock)) {
           continue;
         }
         final kept = current.withLock(lock);
@@ -115,6 +114,13 @@ DateTime? _effectiveEnd(Lock lock) => switch (lock.exitState) {
     endsAt,
   _ => lock.until,
 };
+
+/// Whether [a] must replace [b]. A lock « jusqu’au » beats a lock « pendant
+/// les créneaux » whatever their ends: that one can be removed as soon as it
+/// is suspended.
+bool _isStronger(Lock a, Lock b) => a.mode == b.mode
+    ? _endsLater(_effectiveEnd(a), _effectiveEnd(b))
+    : a.mode == LockMode.until;
 
 /// Whether end [a] is later than end [b] (`null` never ends).
 bool _endsLater(DateTime? a, DateTime? b) =>
@@ -196,7 +202,7 @@ final class StateStore {
         }
         readable.add((file, state));
       } on Object catch (e) {
-        attempts.add((file, '$e'));
+        attempts.add((file, _describe(e)));
       }
     }
     if (readable.isEmpty) throw StateUnreadableException(attempts);
@@ -215,6 +221,17 @@ final class StateStore {
       restoredLocks: merged.restored,
     );
   }
+
+  /// Why a file was refused, without any of its content: a
+  /// [FormatException] quotes the text around the error, blocked domains
+  /// included, and the logs are readable by every user.
+  static String _describe(Object error) => switch (error) {
+    FormatException(:final message, :final offset) =>
+      'FormatException: $message${offset == null ? '' : ' (position $offset)'}',
+    RuleViolationException(:final codes) => codes.join(', '),
+    FileSystemException() => '$error',
+    _ => '${error.runtimeType}',
+  };
 
   /// Whether [a] was written before [b], from the trusted time each knows.
   static bool _isOlder(EngineState a, EngineState b) {

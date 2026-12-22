@@ -89,10 +89,11 @@ final class HostsFile {
     }
     // Written in place: the file keeps its owner and ACLs.
     await _writeInPlace(latin1.encode(cleaned.text));
-    String removed(String name) =>
-        'hosts : entrée « $name » retirée (domaine verrouillé, copie '
-        'd’origine dans ${backup.path})';
-    return [for (final name in cleaned.removed) removed(name)];
+    // A count only: the logs are readable by every user.
+    final message =
+        'hosts : ${cleaned.removed.length} entrée(s) visant un domaine '
+        'verrouillé retirée(s) (copie d’origine dans ${backup.path})';
+    return [message];
   }
 
   /// Writes [bytes] in place. When Windows attributes (`+R`, `+H`, `+S`)

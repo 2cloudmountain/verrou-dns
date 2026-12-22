@@ -384,8 +384,7 @@ final class MacSystemAdapter implements SystemAdapter {
       if (entry is Directory) continue;
       final name = entry.uri.pathSegments.last;
       final zones = [name, ?_domainLine(entry)];
-      final hit = zones.where((z) => targetsProtected(z, domains)).toList();
-      if (hit.isEmpty) continue;
+      if (!zones.any((z) => targetsProtected(z, domains))) continue;
       await resolverAside.create(recursive: true);
       var target = '${resolverAside.path}/$name';
       for (
@@ -398,8 +397,8 @@ final class MacSystemAdapter implements SystemAdapter {
       }
       await entry.rename(target);
       applied.add(
-        '/etc/resolver : « $name » (${hit.toSet().join(', ')}) mis de côté '
-        'dans « $target » (domaine verrouillé)',
+        '/etc/resolver : un fichier visant un domaine verrouillé mis de côté '
+        'dans « ${resolverAside.path} »',
       );
     }
   }

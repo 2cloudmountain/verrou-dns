@@ -593,7 +593,9 @@ void main() {
         '# 1.2.3.4 example.com\r\n'
         'été 1.2.3.4 other.org',
       );
-      expect(applied.where((a) => a.startsWith('hosts :')), hasLength(2));
+      expect(applied.where((a) => a.startsWith('hosts :')), [
+        startsWith('hosts : 2 entrée(s)'),
+      ]);
       final backup = File('${dir.path}${Platform.pathSeparator}hosts.original');
       expect(backup.readAsBytesSync(), latin1.encode(original));
 
