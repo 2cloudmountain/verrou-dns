@@ -79,6 +79,38 @@ void main() {
       await control.close();
     });
 
+    test('the fallback moves to the next server when one stops answering, '
+        'and says which one is used', () async {
+      final down = <String>{'Cloudflare'};
+      final resolver = DnsResolver(
+        upstream: FakeUpstream((_) async => throw UpstreamException('x')),
+        cache: DnsCache(clock: FakeMonotonicClock()),
+      );
+      final control = ResolverDnsControl(
+        resolver: resolver,
+        initialProfileId: 'abc123',
+        deviceName: 'PC',
+        clock: FakeMonotonicClock(),
+        upstreamFactory: (endpoint) => FakeUpstream((q) async {
+          if (down.contains(endpoint.label)) throw UpstreamException('down');
+          return answerA(q, ['192.0.2.53']);
+        }, label: endpoint.label),
+      );
+
+      final endpoints = [DohEndpoint.cloudflare(), DohEndpoint.google()];
+      expect(await control.useFallback(endpoints), 'Google');
+
+      down
+        ..clear()
+        ..add('Google');
+      await resolver.resolve(
+        buildQuery('example.com', DnsType.a),
+        DnsTransport.udp,
+      );
+      expect(control.upstreamLabel, 'Cloudflare');
+      await control.close();
+    });
+
     test(
       'logs the first DoH failure, throttles repeats, and logs recovery',
       () async {

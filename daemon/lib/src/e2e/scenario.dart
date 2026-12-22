@@ -1,3 +1,4 @@
+import 'package:verroudns_daemon/src/dns/dns_message.dart';
 import 'package:verroudns_daemon/src/e2e/e2e_host.dart';
 import 'package:verroudns_daemon/src/e2e/runner.dart';
 import 'package:verroudns_daemon/src/e2e/snapshot.dart';
@@ -580,6 +581,51 @@ abstract base class E2eScenario {
       return p.blocked;
     });
     ctx.check(blocked, '$name bloqué', detail: last);
+  }
+
+  /// `state.json*` were deleted and the engine killed: it must come back on
+  /// the spare copy, with the lock (decision 024, D7).
+  Future<void> expectStateRestored(
+    PhaseContext ctx,
+    String tag,
+    Duration max,
+  ) async {
+    // Time for the killed engine to be started again: the status of the
+    // previous one proves nothing.
+    await ctx.host.sleep(const Duration(seconds: 15));
+    CommandOutcome? last;
+    final back = await ctx.waitUntil(max, () async {
+      final status = await ctx.host.verroudns(['status']);
+      last = status;
+      return status.ok && !status.stdout.contains('DÉGRADÉ');
+    });
+    ctx.check(
+      back,
+      '$tag : état repris de la copie de secours',
+      detail: last?.tail(),
+    );
+    await expectBlocked(ctx, testDomain);
+    _expectRefused(
+      ctx,
+      await ctx.cli(['uninstall']),
+      'UNINSTALL_FORBIDDEN_BY_LOCK',
+      '$tag : verrou toujours en vigueur, uninstall refusé',
+    );
+  }
+
+  /// The state and its copy are lost: every name gets SERVFAIL (decision
+  /// 024, D8).
+  Future<void> expectNothingResolves(PhaseContext ctx, String tag) async {
+    await ctx.host.flushDnsCache();
+    for (final name in [testDomain, controlDomain]) {
+      var last = 'pas encore interrogé';
+      final cut = await ctx.waitUntil(settleTime, () async {
+        final probe = await ctx.host.queryDns(name);
+        last = probe.describe();
+        return probe.rcode == DnsRcode.servFail;
+      });
+      ctx.check(cut, '$tag : $name sans réponse (SERVFAIL)', detail: last);
+    }
   }
 
   /// Waits for [repaired] after a bypass attempt, and records the check.

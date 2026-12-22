@@ -13,7 +13,7 @@ import 'package:verroudns_daemon/src/net/bootstrap_connector.dart';
 ///
 /// Reports the `Date` header of every response to [onServerTime], a trusted
 /// time source (PLAN §3.5).
-final class DohUpstream implements DnsUpstream {
+final class DohUpstream implements ReconnectingUpstream {
   DohUpstream(
     this.endpoint, {
     this.timeout = const Duration(seconds: 5),
@@ -128,8 +128,7 @@ final class DohUpstream implements DnsUpstream {
     }
   }
 
-  /// The next queries use new connections (network change, wake). Calls in
-  /// flight are left alone.
+  @override
   void resetConnections() => _resetClientIfSame(_client);
 
   /// Stops using the pooled sockets of [failed], for instance after a

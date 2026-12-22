@@ -28,8 +28,9 @@ final class EngineUnavailableException implements Exception {
   String toString() => 'EngineUnavailableException($error)';
 }
 
-/// The degraded mode (decision 009 §7): the state is unreadable, the engine
-/// runs read-only on the last known NextDNS profile.
+/// The degraded mode (decision 009 §7, decision 024 D8): the state and its
+/// copy are unreadable. The engine is read-only and nothing resolves; the
+/// uninstallation is possible after a delay of trusted time.
 final class DegradedMode {
   DegradedMode({required this.store, this.since});
 
@@ -98,7 +99,7 @@ final class Engine {
   /// `profile.json`, kept in line with the state (decision 009 §7).
   final ProfileStore? profileStore;
 
-  /// Non-null when the state is unreadable: read-only, no reconciliation.
+  /// Non-null when the state is lost: read-only, nothing resolves.
   final DegradedMode? degraded;
 
   /// `null` when the engine is not installed (`run --dry-run`).
@@ -108,10 +109,10 @@ final class Engine {
   final UpdateManager? updates;
 
   /// Asks a trusted source for the time (it feeds [clock] itself), used on
-  /// each health tick while the engine has no trusted time. Needed in the
-  /// degraded mode without a known profile: the DNS then never reaches
-  /// NextDNS, so no answer brings the time, and the uninstallation delay
-  /// would never elapse (decision 015, F4).
+  /// each health tick while the engine has no trusted time, and all along
+  /// the degraded mode: no query is forwarded then, so nothing else brings
+  /// the time, and the uninstallation delay would never elapse (decision
+  /// 015, F4), or stop with the monotonic clock while the Mac sleeps.
   final Future<void> Function()? trustedTimeProbe;
 
   /// The downloaded anti-bypass list (decision 024), `null` in tests that do
@@ -160,7 +161,7 @@ final class Engine {
   String? _lastSyncError;
   String? _systemError;
   String? _listenerError;
-  String? _fallbackUpstream;
+  String? _lastCopyError;
   String? _lastStatusKey;
   Duration? _lastDohProbe;
   Duration? _lastBootstrapRefresh;
@@ -245,13 +246,14 @@ final class Engine {
     _useBootstrap();
     if (isDegraded) {
       _log(
-        'MODE DÉGRADÉ : état illisible. Le DNS vise le dernier profil NextDNS '
-        'connu (${_state.nextDnsProfileId ?? 'aucun : tout en SERVFAIL'}), '
-        'sans réconciliation ; API en lecture seule.',
+        'MODE DÉGRADÉ : état et copie de secours perdus. Plus aucune '
+        'résolution (SERVFAIL), API en lecture seule, désinstallation '
+        'possible après le délai de sécurité.',
       );
     } else {
       dns.setNextDnsProfile(_state.nextDnsProfileId);
       await _rememberProfile(_state.nextDnsProfileId);
+      await _syncStateCopy();
     }
     _log(
       'Moteur démarré (${system.label}, ${_state.blocks.length} bloc(s), '
@@ -327,11 +329,12 @@ final class Engine {
       lastSyncError: _lastSyncError,
       fallbackAvailable: health.fallbackAvailable && !isDegraded,
       fallbackActiveUntil: remaining == null ? null : now.add(remaining),
-      fallbackUpstream: health.fallbackActive ? _fallbackUpstream : null,
+      fallbackUpstream: health.fallbackActive ? dns.upstreamLabel : null,
       systemAdapter: system.label,
       systemError: [
         ?_systemError,
         ?_listenerError,
+        ?store.copyError,
         ?system.warning,
       ].join(' ; ').nullIfEmpty,
       blockCount: current.blocks.length,
@@ -681,10 +684,10 @@ final class Engine {
 
   Future<void> _activateFallback() async {
     health.activateFallback();
-    _fallbackUpstream = await dns.useFallback(config.fallbackEndpoints);
+    final server = await dns.useFallback(config.fallbackEndpoints);
     _log(
       'Mode secours activé pour ${_minutes(_timings.fallbackDuration)} '
-      '(amont : $_fallbackUpstream).',
+      '(amont : $server).',
     );
     refresh();
     _emitState();
@@ -694,7 +697,6 @@ final class Engine {
     if (!health.fallbackActive) return;
     health.endFallback();
     dns.leaveFallback();
-    _fallbackUpstream = null;
     _log('Fin du mode secours : $reason.');
   }
 
@@ -799,11 +801,13 @@ final class Engine {
     _log('DÉSINSTALLATION ($reason) : restauration du système et retrait.');
     try {
       await bypassList?.pauseWrites();
+      await store.pauseCopy();
       await uninstaller!(_log);
     } on Object catch (e, stack) {
       _log('Désinstallation en échec, le moteur continue : $e\n$stack');
       _uninstalling = false;
       bypassList?.resumeWrites();
+      store.resumeCopy();
       _emitState();
       return;
     }
@@ -1074,7 +1078,7 @@ final class Engine {
     await enforceSystem();
     // In the background: a slow download must not delay the kill switch.
     bypassList?.tick();
-    if (!clock.hasTrustedTime) {
+    if (!clock.hasTrustedTime || isDegraded) {
       try {
         await trustedTimeProbe?.call();
       } on Object catch (e) {
@@ -1104,6 +1108,7 @@ final class Engine {
     }
 
     await _persistTrustedTime();
+    await _syncStateCopy();
     challenges.expireIdle(_timings.challengeIdleTimeout);
     refresh();
     _emitIfStatusChanged();
@@ -1215,7 +1220,7 @@ final class Engine {
   /// Every active block, locked or not, whatever NextDNS does (decision
   /// 024): the dashboard, a deleted profile or a revoked key lift nothing.
   Set<String>? _localFilter(EngineState current, EvaluationTime time) {
-    // The blocks are unknown: the frozen profile is all there is.
+    // The blocks are unknown, and nothing resolves.
     if (isDegraded) return null;
     return {
       for (final block in current.blocks)
@@ -1358,6 +1363,17 @@ final class Engine {
     }
   }
 
+  /// Writes the spare copy of the state again if it is missing, damaged or
+  /// not up to date.
+  Future<void> _syncStateCopy() async {
+    // Degraded: an empty state must never replace what could be repaired.
+    if (isDegraded || _closed || _uninstalling) return;
+    await _serial(() => store.syncCopy(_state));
+    final error = store.copyError;
+    if (error != null && error != _lastCopyError) _log(error);
+    _lastCopyError = error;
+  }
+
   Future<void> _onKillSwitch() async {
     if (uninstaller != null) {
       // Installed: same path as `uninstall --force` (decision 009 §6).
@@ -1424,6 +1440,7 @@ final class Engine {
     _lastSyncError,
     _systemError,
     _listenerError,
+    store.copyError,
     _uninstalling,
     degraded?.since,
     _state.nextDnsProfileId,

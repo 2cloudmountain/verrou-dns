@@ -45,6 +45,10 @@ final class MacLayout {
 
   DataPaths get dataPaths => DataPaths(Directory(dataDir));
 
+  /// `/private/var/db/VerrouDNS-dev`: spare copy of the state (decision
+  /// 024, D7), away from the data folder. Only root writes in `/var/db`.
+  String get stateCopyDir => '$root/private/var/db/$baseName';
+
   /// The executable launchd starts.
   String get installedExecutable =>
       '$root/Library/PrivilegedHelperTools/$executableName';

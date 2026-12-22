@@ -150,7 +150,11 @@ final class WindowsInstaller {
     try {
       _step('1/7 Dossier de données ${layout.dataDir}');
       await paths.directory.create(recursive: true);
-      undo.add(('dossier de données', _removeDataDir));
+      undo
+        ..add(('dossier de données', _removeDataDir))
+        // Written by the engine once started, as SYSTEM. One left by an
+        // older installation is replaced then.
+        ..add(('copie de l’état', () => _deleteAsSystem(layout.stateCopyDir)));
       // The first state, written here and not by the engine: a started
       // engine that finds none knows they were deleted (decision 015, F3).
       await StateStore(paths).save(EngineState.initial());
@@ -279,20 +283,20 @@ final class WindowsInstaller {
     }
   }
 
-  /// Name of the one-shot scheduled task that deletes the data folder.
+  /// Name of the one-shot scheduled task that deletes a protected folder.
   String get cleanupTaskName => '${layout.baseName}-cleanup';
 
-  Future<void> _removeDataDir() =>
-      _dataDirLocked ? _deleteDataDirAsSystem() : _deleteDir(layout.dataDir);
+  Future<void> _removeDataDir() => _dataDirLocked
+      ? _deleteAsSystem(layout.dataDir)
+      : _deleteDir(layout.dataDir);
 
-  /// Deletes the SYSTEM-only data folder through a one-shot scheduled task
+  /// Deletes the SYSTEM-only folder [path] through a one-shot scheduled task
   /// run as SYSTEM: an administrator can neither read the folder nor take
   /// it back with `icacls` (`takeown /R` would need a `/D` answer letter that
   /// depends on the language of Windows). Only when VerrouDNS no longer runs.
-  Future<void> _deleteDataDirAsSystem() async {
-    final dir = Directory(layout.dataDir);
+  Future<void> _deleteAsSystem(String path) async {
+    final dir = Directory(path);
     if (!dir.existsSync()) return;
-    final path = layout.dataDir;
     if (path.contains(' ') || path.contains('"')) {
       // Quoting inside `/tr` is not reliable: never risk a wrong `rmdir`.
       throw FileSystemException(

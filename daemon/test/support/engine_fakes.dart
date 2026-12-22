@@ -191,7 +191,13 @@ final class EngineHarness {
     this.bypassSource,
   }) : paths = DataPaths(dir),
        secrets = MemorySecretStore(apiKey) {
-    store = StateStore(paths);
+    stateCopy = StateCopy(
+      Directory('${dir.path}/second-folder'),
+      protect: (_) async {
+        if (copyFails) throw const FileSystemException('refusé');
+      },
+    );
+    store = StateStore(paths, copy: stateCopy);
     clock = TrustedClock(system: systemClock, monotonic: monotonic);
   }
 
@@ -256,6 +262,10 @@ final class EngineHarness {
   final FakeBypassListSource? bypassSource;
   final MemorySecretStore secrets;
   late StateStore store;
+
+  /// The spare copy of the state, and whether its folder can be protected.
+  late StateCopy stateCopy;
+  bool copyFails = false;
   late TrustedClock clock;
   late Engine engine;
 

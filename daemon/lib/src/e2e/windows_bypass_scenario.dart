@@ -756,7 +756,8 @@ final class WindowsBypassScenario {
           .toIso8601String();
     }
 
-    final erased = ctx.keep(
+    // The state alone: the spare copy keeps the lock (decision 024, D7).
+    final stateOnly = ctx.keep(
       'SYSTEM del state.json* & taskkill',
       await ops.runAsSystem(
         'cmd.exe /c del /q "${layout.dataDir}\\state.json*" '
@@ -764,8 +765,24 @@ final class WindowsBypassScenario {
       ),
     );
     ctx.check(
-      erased.ok,
+      stateOnly.ok,
       'W-24 : effacement de state.json* et arrêt du moteur lancés en SYSTEM',
+      detail: stateOnly.tail(2),
+    );
+    await _base.expectStateRestored(ctx, 'W-24', degradedWaitTime);
+
+    // Both folders: nothing resolves any more (D8).
+    final erased = ctx.keep(
+      'SYSTEM del state.json* et copie & taskkill',
+      await ops.runAsSystem(
+        'cmd.exe /c del /q "${layout.dataDir}\\state.json*" '
+        '& rmdir /s /q "${layout.stateCopyDir}" '
+        '& taskkill /f /im ${layout.executableName}',
+      ),
+    );
+    ctx.check(
+      erased.ok,
+      'W-24 : effacement de l’état et de sa copie lancé en SYSTEM',
       detail: erased.tail(2),
     );
 
@@ -780,11 +797,11 @@ final class WindowsBypassScenario {
     }
     ctx.check(
       degraded,
-      'W-24 : moteur en mode dégradé après effacement de l’état',
+      'W-24 : moteur en mode dégradé après effacement des deux',
       detail: lastStatus?.tail(),
     );
 
-    await _base.expectBlocked(ctx, E2eScenario.testDomain);
+    await _base.expectNothingResolves(ctx, 'W-24');
 
     final refused = await ctx.cli(['uninstall']);
     ctx.check(

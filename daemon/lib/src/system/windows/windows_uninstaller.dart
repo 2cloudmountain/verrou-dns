@@ -20,7 +20,7 @@ const String kAdministratorsSid = '*S-1-5-32-544';
 /// 3. guardian stopped and deleted, engine service marked for deletion;
 /// 4. data folder archived (without the API key) to
 ///    `C:\ProgramData\VerrouDNS…-archive-<date>`, Administrators granted on
-///    it, then removed as far as possible.
+///    it, then removed as far as possible, with the spare copy of the state.
 ///
 /// A failing step does not stop the next ones: the owner, as admin, can fix
 /// DNS or firewall leftovers by hand, but never the services. Every problem
@@ -94,6 +94,13 @@ final class WindowsUninstaller {
       log('Désinstallation : données archivées dans ${archive.path}.');
     } on Object catch (e) {
       problem('archive : $e');
+    }
+    // Before the data folder: if this stops halfway, the state remains.
+    final copy = Directory(layout.stateCopyDir);
+    try {
+      if (copy.existsSync()) await copy.delete(recursive: true);
+    } on Object catch (e) {
+      problem('copie de secours ${copy.path} : $e');
     }
     final report = File('${archive.path}\\$kUninstallReportName');
     try {

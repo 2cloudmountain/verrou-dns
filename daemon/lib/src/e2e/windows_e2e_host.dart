@@ -162,6 +162,7 @@ final class WindowsE2eHost
         for (final path in [
           layout.installDir,
           layout.dataDir,
+          layout.stateCopyDir,
           _killSwitch.file.path,
         ])
           path:
@@ -903,7 +904,11 @@ final class WindowsE2eHost
   @override
   Future<List<String>> removeFolders() async {
     final errors = <String>[];
-    for (final path in [layout.dataDir, layout.installDir]) {
+    for (final path in [
+      layout.dataDir,
+      layout.stateCopyDir,
+      layout.installDir,
+    ]) {
       final dir = Directory(path);
       if (!dir.existsSync()) continue;
       try {

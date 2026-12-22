@@ -116,8 +116,11 @@ void main() {
 
     test('installs files, backup and both jobs', () async {
       final out = StringBuffer();
+      // Left by an older installation.
+      Directory(layout.stateCopyDir).createSync(recursive: true);
       await installer(out: out).install();
 
+      expect(Directory(layout.stateCopyDir).existsSync(), isFalse);
       final paths = layout.dataPaths;
       expect(File(layout.installedExecutable).readAsStringSync(), 'binaire');
       expect(File(layout.spareExecutable).readAsStringSync(), 'binaire');
@@ -215,8 +218,10 @@ void main() {
     test(
       'restores the system, removes the jobs, archives without the key',
       () async {
+        Directory(layout.stateCopyDir).createSync(recursive: true);
         await uninstaller().call(logs.add);
 
+        expect(Directory(layout.stateCopyDir).existsSync(), isFalse);
         expect(mac.services['Wi-Fi'], ['192.168.1.1']);
         expect(mac.store[FakeMac.key('VPN')], ['162.252.172.57']);
         expect(mac.anchorRules, isEmpty);

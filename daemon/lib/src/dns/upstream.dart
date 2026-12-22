@@ -16,6 +16,13 @@ abstract interface class DnsUpstream {
   void close();
 }
 
+/// An upstream that keeps connections open between queries.
+abstract interface class ReconnectingUpstream implements DnsUpstream {
+  /// The next queries use new connections (network change, wake). Calls in
+  /// flight are left alone.
+  void resetConnections();
+}
+
 /// The upstream could not answer.
 final class UpstreamException implements Exception {
   UpstreamException(this.message, [this.cause]);

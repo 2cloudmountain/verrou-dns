@@ -1273,10 +1273,25 @@ final class MacosBypassScenario {
           .toIso8601String();
     }
 
-    final erased = ctx.keep('rm state.json*', await ops.deleteStateFiles());
+    // The state alone: the spare copy keeps the lock (decision 024, D7).
+    final stateOnly = ctx.keep('rm state.json*', await ops.deleteStateFiles());
+    ctx
+      ..check(
+        stateOnly.ok,
+        'M-17 : fichiers state.json* effacés en root',
+        detail: stateOnly.tail(2),
+      )
+      ..keep('pkill -9 moteur', await ops.killEngineOnly());
+    await _base.expectStateRestored(ctx, 'M-17', degradedWaitTime);
+
+    // Both folders: nothing resolves any more (D8).
+    final erased = ctx.keep(
+      'rm state.json* et copie',
+      await ops.deleteStateFiles(withCopy: true),
+    );
     ctx.check(
       erased.ok,
-      'M-17 : fichiers state.json* effacés en root',
+      'M-17 : état et copie de secours effacés en root',
       detail: erased.tail(2),
     );
     final engineKilled = await ops.killEngineOnly();
@@ -1293,11 +1308,11 @@ final class MacosBypassScenario {
     }
     ctx.check(
       degraded,
-      'M-17 : moteur en mode dégradé après effacement de l’état',
+      'M-17 : moteur en mode dégradé après effacement des deux',
       detail: lastStatus?.tail(),
     );
 
-    await _base.expectBlocked(ctx, E2eScenario.testDomain);
+    await _base.expectNothingResolves(ctx, 'M-17');
 
     final refused = await ctx.cli(['uninstall']);
     ctx.check(

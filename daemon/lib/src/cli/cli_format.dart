@@ -53,7 +53,7 @@ const Map<EngineMode, String> _modeLabels = {
       'localement)',
   EngineMode.fallback: 'MODE SECOURS',
   EngineMode.degraded:
-      'DÉGRADÉ (état illisible : dernier profil NextDNS, lecture seule)',
+      'DÉGRADÉ (état et copie perdus : Internet coupé, lecture seule)',
   EngineMode.unknown: 'inconnu (moteur plus récent que cette commande)',
 };
 

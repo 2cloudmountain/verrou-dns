@@ -203,6 +203,7 @@ final class MacE2eHost
     layout.installedExecutable,
     layout.commandLink,
     layout.dataDir,
+    layout.stateCopyDir,
   ];
 
   /// Port 53 listeners, as `UDP 127.0.0.1:53 : verroudns-dev (PID 812)`.
@@ -1090,13 +1091,21 @@ final class MacosBypassOps implements MacosE2eOps {
   }
 
   @override
-  Future<CommandOutcome> deleteStateFiles() async {
+  Future<CommandOutcome> deleteStateFiles({bool withCopy = false}) async {
     final dir = _host.layout.dataPaths.directory;
     if (!dir.existsSync()) {
       return const CommandOutcome(1, '', 'dossier de données absent');
     }
     final errors = <String>[];
     var deleted = 0;
+    if (withCopy) {
+      try {
+        await Directory(_host.layout.stateCopyDir).delete(recursive: true);
+        deleted++;
+      } on Object catch (e) {
+        errors.add('${_host.layout.stateCopyDir} : $e');
+      }
+    }
     for (final entry in dir.listSync(followLinks: false)) {
       if (entry is! File) continue;
       if (!MacE2eHost._name(entry).startsWith('state.json')) continue;

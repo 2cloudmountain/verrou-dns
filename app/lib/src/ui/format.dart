@@ -25,8 +25,9 @@ String modeExplanation(EngineMode mode) => switch (mode) {
     'NextDNS est en panne : un DoH de secours répond, et le DNS local filtre '
         'lui-même tous les blocs actifs.',
   EngineMode.degraded =>
-    'L’état du moteur est illisible : la liste de blocage NextDNS reste figée '
-        'telle quelle et rien ne peut être modifié.',
+    'L’état du moteur et sa copie de secours sont illisibles : Internet est '
+        'coupé et rien ne peut être modifié. La désinstallation devient '
+        'possible après le délai de sécurité (24 h).',
   EngineMode.unknown =>
     'Le moteur est plus récent que l’application : '
         'mettez l’application à jour.',

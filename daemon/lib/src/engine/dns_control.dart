@@ -8,6 +8,7 @@ import 'package:verroudns_daemon/src/dns/dns_resolver.dart';
 import 'package:verroudns_daemon/src/dns/doh_endpoint.dart';
 import 'package:verroudns_daemon/src/dns/doh_upstream.dart';
 import 'package:verroudns_daemon/src/dns/domain_filter.dart';
+import 'package:verroudns_daemon/src/dns/failover_upstream.dart';
 import 'package:verroudns_daemon/src/dns/upstream.dart';
 import 'package:verroudns_daemon/src/net/bootstrap_connector.dart';
 import 'package:verroudns_daemon/src/storage/engine_config.dart';
@@ -21,8 +22,8 @@ abstract interface class DnsControl {
   /// Applied at once unless the fallback mode is on (then when it ends).
   void setNextDnsProfile(String? profileId);
 
-  /// Switches to the first of [endpoints] that answers (the first one when
-  /// none does). Returns its label.
+  /// Switches to [endpoints], in order of preference (see
+  /// `FailoverUpstream`). Returns the label of the one in use.
   Future<String> useFallback(List<DohEndpoint> endpoints);
 
   /// Back to NextDNS after the fallback mode.
@@ -68,6 +69,7 @@ final class ResolverDnsControl implements DnsControl {
     required this.upstreamFactory,
     List<String> initialKnownIps = const [],
     this.failClosed = false,
+    this.fallbackUpstreamFactory,
     this.onNextDnsResult,
     this.probeHost = DohEndpoint.nextDnsHost,
     this.log,
@@ -102,10 +104,16 @@ final class ResolverDnsControl implements DnsControl {
   final String deviceName;
   final DnsUpstream Function(DohEndpoint endpoint) upstreamFactory;
 
+  /// Builds each server of the fallback mode (default: [upstreamFactory]).
+  final DnsUpstream Function(DohEndpoint endpoint)? fallbackUpstreamFactory;
+
   /// Called with the outcome of every exchange with NextDNS (traffic and
   /// probes).
   final void Function({required bool ok})? onNextDnsResult;
   final String probeHost;
+
+  /// The state and its copy are lost (degraded mode): [resolver] was given
+  /// an upstream that never answers, and it is never replaced.
   final bool failClosed;
   final void Function(String message)? log;
   final MonotonicClock _clock;
@@ -129,7 +137,7 @@ final class ResolverDnsControl implements DnsControl {
 
   @override
   void setNextDnsProfile(String? profileId) {
-    if (profileId == _profileId) return;
+    if (failClosed || profileId == _profileId) return;
     _replaceNextDns(profileId);
   }
 
@@ -146,21 +154,18 @@ final class ResolverDnsControl implements DnsControl {
 
   @override
   Future<String> useFallback(List<DohEndpoint> endpoints) async {
-    DnsUpstream? chosen;
-    for (final endpoint in endpoints) {
-      final candidate = upstreamFactory(endpoint);
-      if (await _answers(candidate)) {
-        chosen = candidate;
-        break;
-      }
-      candidate.close();
-    }
-    chosen ??= upstreamFactory(endpoints.first);
+    final servers = FailoverUpstream(
+      endpoints.map(fallbackUpstreamFactory ?? upstreamFactory),
+      clock: _clock,
+      log: log,
+    );
+    // Finds the server that answers before the first real query.
+    await _answers(servers);
     final previous = _fallback;
-    _fallback = chosen;
-    resolver.switchUpstream(chosen);
+    _fallback = servers;
+    resolver.switchUpstream(servers);
     previous?.close();
-    return chosen.label;
+    return servers.label;
   }
 
   @override
@@ -192,7 +197,7 @@ final class ResolverDnsControl implements DnsControl {
   @override
   void resetConnections() {
     for (final upstream in [_nextDns._inner, ?_fallback]) {
-      if (upstream is DohUpstream) upstream.resetConnections();
+      if (upstream is ReconnectingUpstream) upstream.resetConnections();
     }
   }
 
@@ -246,13 +251,15 @@ final class ResolverDnsControl implements DnsControl {
     final valid = _validIps(addresses);
     if (_sameList(valid, _knownIps)) return;
     _knownIps = valid;
-    // Degraded mode without a known profile stays fail-closed.
-    if (failClosed && _profileId == null) return;
+    // The state is lost: nothing resolves, whatever the addresses.
+    if (failClosed) return;
     _replaceNextDns(_profileId);
   }
 
   void _recordResult({required bool ok, Object? error}) {
     onNextDnsResult?.call(ok: ok);
+    // The engine already says why nothing resolves.
+    if (failClosed) return;
     if (ok) {
       if (_dohFailing) {
         _dohFailing = false;

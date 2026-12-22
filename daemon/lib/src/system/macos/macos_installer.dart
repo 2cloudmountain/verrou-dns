@@ -117,7 +117,12 @@ final class MacInstaller {
     final paths = layout.dataPaths;
     try {
       _step('1/5 Dossier de données ${layout.dataDir}');
-      undo.add(('dossier de données', () => _deleteDir(layout.dataDir)));
+      undo
+        ..add(('dossier de données', () => _deleteDir(layout.dataDir)))
+        ..add(('copie de l’état', () => _deleteDir(layout.stateCopyDir)));
+      // Left by an older installation: its locks are not those of this one.
+      // The engine writes the new copy when it starts.
+      await _deleteDir(layout.stateCopyDir);
       await paths.directory.create(recursive: true);
       // The first state, written here and not by the engine: a started
       // engine that finds none knows they were deleted (decision 015, F3).

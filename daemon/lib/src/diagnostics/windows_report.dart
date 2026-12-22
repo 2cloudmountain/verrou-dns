@@ -71,6 +71,7 @@ Future<void> writeWindowsSystemReport(
   for (final path in [
     layout.installedExecutable,
     layout.dataDir,
+    layout.stateCopyDir,
     layout.dataPaths.dnsBackup.path,
     r'C:\VerrouDNS-dev-killswitch',
   ]) {

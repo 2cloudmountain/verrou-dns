@@ -15,7 +15,8 @@ const String kMacUninstallReportName = 'uninstall-report.txt';
 /// 2. system restored (services DNS, published DNS, `pf`, Firefox);
 /// 3. guardian job unloaded, both plists deleted;
 /// 4. data folder archived (without the API key) to
-///    `…/VerrouDNS-dev-archive-<date>`, then deleted;
+///    `…/VerrouDNS-dev-archive-<date>`, then deleted, with the spare copy
+///    of the state;
 /// 5. the engine job unloaded **last**, by a detached `launchctl bootout`:
 ///    launchd then stops this process (SIGTERM). Waiting for it here would
 ///    wait for our own end.
@@ -90,6 +91,13 @@ final class MacUninstaller {
       log('Désinstallation : données archivées dans ${archive.path}.');
     } on Object catch (e) {
       problem('archive : $e');
+    }
+    // Before the data folder: if this stops halfway, the state remains.
+    final copy = Directory(layout.stateCopyDir);
+    try {
+      if (copy.existsSync()) await copy.delete(recursive: true);
+    } on Object catch (e) {
+      problem('copie de secours ${copy.path} : $e');
     }
     final report = File('${archive.path}/$kMacUninstallReportName');
     try {

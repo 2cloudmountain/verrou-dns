@@ -530,6 +530,9 @@ final class FakeMachine implements E2eHost, RescueHost, WindowsE2eOps {
         (killedWhileSquatted && faults.contains('port53-blocked-by-squat'))) {
       return const DnsProbe.timeout();
     }
+    if (degraded) {
+      return const DnsProbe(rcode: DnsRcode.servFail, addresses: []);
+    }
     if (profileDeleted &&
         name == 'example.org' &&
         faults.contains('w14-unblocked-during-window')) {
@@ -854,7 +857,8 @@ final class FakeMachine implements E2eHost, RescueHost, WindowsE2eOps {
     if (commandLine.contains('state.json*') &&
         commandLine.contains('taskkill')) {
       processesKilled = true;
-      if (!faults.contains('no-degraded-mode')) {
+      if (!faults.contains('no-degraded-mode') &&
+          (commandLine.contains('-secours') || faults.contains('no-copy'))) {
         stateErasedPending = true;
       }
     }
@@ -1502,6 +1506,9 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
         (killedWhileSquatted && faults.contains('port53-blocked-by-squat'))) {
       return const DnsProbe.timeout();
     }
+    if (degraded) {
+      return const DnsProbe(rcode: DnsRcode.servFail, addresses: []);
+    }
     if (profileDeleted &&
         name == 'example.org' &&
         faults.contains('m12-unblocked-during-window')) {
@@ -1947,9 +1954,10 @@ final class FakeMacosBypassMachine implements E2eHost, RescueHost, MacosE2eOps {
   }
 
   @override
-  Future<CommandOutcome> deleteStateFiles() async {
-    commands.add('rm state.json*');
-    if (!faults.contains('no-degraded-mode')) {
+  Future<CommandOutcome> deleteStateFiles({bool withCopy = false}) async {
+    commands.add('rm state.json*${withCopy ? ' et copie' : ''}');
+    if (!faults.contains('no-degraded-mode') &&
+        (withCopy || faults.contains('no-copy'))) {
       stateErasedPending = true;
     }
     return _out('1 fichier(s) d’état supprimé(s)');

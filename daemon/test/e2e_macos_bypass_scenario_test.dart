@@ -190,7 +190,12 @@ void main() {
         final text = report();
         expect(
           text,
-          contains('M-17 : moteur en mode dégradé après effacement de l’état'),
+          allOf(
+            contains('M-17 : état repris de la copie de secours'),
+            contains('M-17 : verrou toujours en vigueur, uninstall refusé'),
+            contains('M-17 : moteur en mode dégradé après effacement des deux'),
+            contains('M-17 : example.com sans réponse (SERVFAIL)'),
+          ),
         );
         expect(
           text,
@@ -475,6 +480,13 @@ void main() {
         expect(mac.installed, isFalse);
       },
     );
+
+    test('a lost spare copy fails M-17', () async {
+      mac.faults.add('no-copy');
+
+      expect(await runner().run(), E2eExit.failedRestored);
+      expect(report(), contains('M-17 : état repris de la copie de secours'));
+    });
 
     test(
       'uninstall accepted immediately in degraded mode stops at M-17',

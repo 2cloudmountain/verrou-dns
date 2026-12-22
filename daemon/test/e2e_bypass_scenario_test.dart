@@ -238,7 +238,12 @@ void main() {
         );
         expect(
           text,
-          contains('W-24 : moteur en mode dégradé après effacement de l’état'),
+          allOf(
+            contains('W-24 : état repris de la copie de secours'),
+            contains('W-24 : verrou toujours en vigueur, uninstall refusé'),
+            contains('W-24 : moteur en mode dégradé après effacement des deux'),
+            contains('W-24 : example.com sans réponse (SERVFAIL)'),
+          ),
         );
         expect(
           text,

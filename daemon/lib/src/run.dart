@@ -17,6 +17,7 @@ import 'package:verroudns_daemon/src/dns/dns_server.dart';
 import 'package:verroudns_daemon/src/dns/doh_endpoint.dart';
 import 'package:verroudns_daemon/src/dns/doh_upstream.dart';
 import 'package:verroudns_daemon/src/dns/domain_filter.dart';
+import 'package:verroudns_daemon/src/dns/failover_upstream.dart';
 import 'package:verroudns_daemon/src/dns/upstream.dart';
 import 'package:verroudns_daemon/src/engine/block_service.dart';
 import 'package:verroudns_daemon/src/engine/challenge_manager.dart';
@@ -32,6 +33,7 @@ import 'package:verroudns_daemon/src/storage/data_paths.dart';
 import 'package:verroudns_daemon/src/storage/degraded_store.dart';
 import 'package:verroudns_daemon/src/storage/engine_config.dart';
 import 'package:verroudns_daemon/src/storage/secret_store.dart';
+import 'package:verroudns_daemon/src/storage/state_copy.dart';
 import 'package:verroudns_daemon/src/storage/state_store.dart';
 import 'package:verroudns_daemon/src/system/command_runner.dart';
 import 'package:verroudns_daemon/src/system/descriptor_watch.dart';
@@ -39,6 +41,7 @@ import 'package:verroudns_daemon/src/system/macos/launchd.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_cli.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_host.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_layout.dart';
+import 'package:verroudns_daemon/src/system/macos/macos_state_copy.dart';
 import 'package:verroudns_daemon/src/system/macos/network_watcher.dart';
 import 'package:verroudns_daemon/src/system/open_file_limit.dart';
 import 'package:verroudns_daemon/src/system/system_adapter.dart';
@@ -48,6 +51,7 @@ import 'package:verroudns_daemon/src/system/windows/service_guard.dart';
 import 'package:verroudns_daemon/src/system/windows/service_manager.dart';
 import 'package:verroudns_daemon/src/system/windows/windows_cli.dart';
 import 'package:verroudns_daemon/src/system/windows/windows_layout.dart';
+import 'package:verroudns_daemon/src/system/windows/windows_state_copy.dart';
 import 'package:verroudns_daemon/src/system/windows/windows_uninstaller.dart';
 import 'package:verroudns_daemon/src/system/windows/winsw.dart';
 import 'package:verroudns_daemon/src/update/release_installer.dart';
@@ -105,6 +109,7 @@ final class _Host {
     required this.resolveBootstrapWithSystemDns,
     required this.retryDnsBind,
     required this.description,
+    this.stateCopy,
     this.uninstaller,
     this.releaseInstaller,
     this.onStarted,
@@ -125,6 +130,9 @@ final class _Host {
   /// Service: keep retrying port 53 instead of exiting.
   final bool retryDnsBind;
   final String description;
+
+  /// Spare copy of the state (decision 024, D7), `null` in the dry run.
+  final StateCopy? stateCopy;
   final Uninstaller? uninstaller;
 
   /// Puts a new binary in place (locked update); `null` in the dry run.
@@ -190,15 +198,16 @@ Future<int> runEngine(
     return exitConfig;
   }
 
-  // State, or the degraded mode when no file is readable (decision 009 §7).
+  // State, or the degraded mode when neither the state, nor its copy, nor a
+  // backup is readable (decision 009 §7, decision 024).
   EngineState state;
   DegradedMode? degraded;
   final sinceStore = DegradedSinceStore(paths.degradedSince);
+  final store = StateStore(paths, copy: host.stateCopy);
   try {
     // Installed: `install` wrote the first state, so no state file at all
     // means they were deleted (decision 015, F3).
-    final loaded = StateStore(paths)
-        .loadWithSource(allowFirstStart: !options.service);
+    final loaded = store.loadWithSource(allowFirstStart: !options.service);
     state = loaded.state;
     final source = loaded.source;
     if (source != null && source.path != paths.state.path) {
@@ -214,19 +223,24 @@ Future<int> runEngine(
             '${loaded.restoredLocks.join(', ')}.',
       );
     }
+    if (source != null && source.path != paths.state.path) {
+      try {
+        await store.save(state);
+      } on Object catch (e) {
+        logger.error('run', 'Réécriture de state.json en échec : $e');
+      }
+    }
     await sinceStore.clear();
   } on StateUnreadableException catch (e) {
     final copies = recordDegradedEntry(paths, e, systemClock.now());
     logger.error(
       'run',
-      'ÉTAT ILLISIBLE : mode dégradé (décision 009 §7). ${e.message}. '
+      'ÉTAT PERDU, copie de secours comprise : mode dégradé '
+          '(décisions 009 §7 et 024). ${e.message}. '
           'Copies : $copies',
     );
     degraded = DegradedMode(store: sinceStore, since: sinceStore.read());
-    state = EngineState(
-      blocks: const [],
-      nextDnsProfileId: ProfileStore(paths.profile).read(),
-    );
+    state = EngineState.initial();
   }
   final token = loadOrCreateClientToken(paths.clientToken, Random.secure());
   // Written by `install` with its rights; recreated here only if missing,
@@ -268,9 +282,17 @@ Future<int> runEngine(
     onServerTime: clock.recordServerTime,
     debugLog: dohDebug,
   );
+  // Shorter waits: the next server must still have time to answer.
+  DnsUpstream failoverServerFor(DohEndpoint endpoint) => DohUpstream(
+    endpoint,
+    timeout: FailoverUpstream.serverTimeout,
+    timeoutPerAddress: const Duration(seconds: 1),
+    onServerTime: clock.recordServerTime,
+    debugLog: dohDebug,
+  );
 
-  // Degraded without any known profile: everything fails (fail-closed).
-  final initialUpstream = degraded != null && state.nextDnsProfileId == null
+  // The blocks are unknown: nothing resolves (fail-closed, decision 024 D8).
+  final initialUpstream = degraded != null
       ? _FailClosedUpstream() as DnsUpstream
       : upstreamFor(
           ResolverDnsControl.nextDnsEndpoint(
@@ -288,20 +310,15 @@ Future<int> runEngine(
         ? null
         : (event) => dnsDebug(_formatDnsQueryEvent(event)),
   );
-  // Asks NextDNS (no profile) for the time while none is trusted: in the
-  // degraded mode without a profile, nothing else would bring it, and the
-  // uninstallation delay would never elapse (decision 015, F4). Only the
-  // `Date` header of the answer is used.
-  final timeProbe = upstreamFor(
-    ResolverDnsControl.nextDnsEndpoint(
-      null,
-      deviceName,
-      bootstrap[DohEndpoint.nextDnsHost] ?? const [],
-    ),
+  // Asks Cloudflare, then Google, for the time (see
+  // `Engine.trustedTimeProbe`). Only the `Date` header of the answer is used.
+  final timeProbe = FailoverUpstream(
+    config.fallbackEndpoints.map(failoverServerFor),
+    clock: monotonic,
   );
   Future<void> probeTime() async {
     try {
-      await timeProbe.exchange(buildQuery(DohEndpoint.nextDnsHost, DnsType.a));
+      await timeProbe.exchange(buildQuery(timeProbe.probeHost, DnsType.a));
     } on Object {
       // No answer, no time: tried again at the next health tick.
     }
@@ -313,8 +330,9 @@ Future<int> runEngine(
     initialProfileId: state.nextDnsProfileId,
     deviceName: deviceName,
     upstreamFactory: upstreamFor,
+    fallbackUpstreamFactory: failoverServerFor,
     initialKnownIps: bootstrap[DohEndpoint.nextDnsHost] ?? const [],
-    failClosed: degraded != null && state.nextDnsProfileId == null,
+    failClosed: degraded != null,
     onNextDnsResult: ({required ok}) => engine.onNextDnsResult(ok: ok),
     log: logger.forComponent('dns'),
     clock: monotonic,
@@ -322,7 +340,7 @@ Future<int> runEngine(
   final random = Random.secure();
   engine = Engine(
     initialState: state,
-    store: StateStore(paths),
+    store: store,
     clock: clock,
     monotonic: monotonic,
     system: host.system,
@@ -518,6 +536,7 @@ _Host _windowsHost(SystemClock systemClock) {
     resolveBootstrapWithSystemDns: false,
     retryDnsBind: true,
     description: 'service Windows ${layout.engineService}.',
+    stateCopy: windowsStateCopy(layout, commands),
     onAdminTokenCreated: (log) async {
       final result = await commands.run('icacls.exe', [
         paths.adminToken.path,
@@ -582,6 +601,7 @@ _Host _macHost(SystemClock systemClock) {
     resolveBootstrapWithSystemDns: false,
     retryDnsBind: true,
     description: 'service launchd ${layout.label(LaunchdJob.engine)}.',
+    stateCopy: macStateCopy(layout, commands),
     uninstaller: realMacUninstaller(layout, adapter, systemClock.now).call,
     releaseInstaller: MacReleaseInstaller(layout: layout, commands: commands),
     onStarted: (engine, log) {
@@ -691,15 +711,15 @@ final class _DnsListener {
   }
 }
 
-/// Upstream of the degraded mode without any known profile: every query
-/// fails, so the resolver answers SERVFAIL (fail-closed, decision 009 §7).
+/// Upstream of the degraded mode: every query fails, so the resolver answers
+/// SERVFAIL (fail-closed, decision 024 D8).
 final class _FailClosedUpstream implements DnsUpstream {
   @override
-  String get label => 'aucun (mode dégradé sans profil)';
+  String get label => 'aucun (mode dégradé)';
 
   @override
   Future<Uint8List> exchange(Uint8List query) =>
-      Future.error(UpstreamException('mode dégradé sans profil NextDNS connu'));
+      Future.error(UpstreamException('mode dégradé : état perdu'));
 
   @override
   void close() {}

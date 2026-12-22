@@ -333,6 +333,7 @@ Future<void> _removeLeftovers(StringSink out, MacLayout layout) async {
   await _remove(out, layout.commandLink);
   await _remove(out, layout.installedExecutable);
   await _remove(out, layout.dataDir);
+  await _remove(out, layout.stateCopyDir);
 }
 
 Future<void> _remove(StringSink out, String path) async {
@@ -366,7 +367,7 @@ List<String> macEmergencyCommands(MacLayout layout) {
     'networksetup -listallnetworkservices   (puis, pour chaque service :)',
     'sudo networksetup -setdnsservers "<service>" Empty',
     'sudo rm -f ${files.join(' ')}',
-    'sudo rm -rf "${layout.dataDir}"',
+    'sudo rm -rf "${layout.dataDir}" "${layout.stateCopyDir}"',
   ];
 }
 

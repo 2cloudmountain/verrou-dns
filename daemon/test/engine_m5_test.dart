@@ -71,7 +71,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 50));
 
       expect(h.gateway.syncs, isEmpty);
-      expect(h.dns.filter, isNull, reason: 'NextDNS decides');
+      expect(h.dns.filter, isNull, reason: 'nothing resolves anyway');
     });
 
     test('refuses every change with STATE_UNREADABLE', () async {
@@ -101,6 +101,7 @@ void main() {
       await h.engine.healthTick();
 
       expect(h.paths.state.existsSync(), isFalse);
+      expect(h.stateCopy.file.existsSync(), isFalse);
     });
 
     test('records its start with the first trusted time, and keeps the '
@@ -121,8 +122,8 @@ void main() {
       );
     });
 
-    test('without a known profile, the time probe still brings the trusted '
-        'time, so the delay can elapse', () async {
+    test('the time probe brings the trusted time all along, so the delay can '
+        'elapse', () async {
       var probes = 0;
       h = await EngineHarness.create(
         degraded: true,
@@ -137,7 +138,7 @@ void main() {
       expect(h.engine.status().degradedSince, monday(10));
 
       await h.engine.healthTick();
-      expect(probes, 1, reason: 'only while no trusted time is known');
+      expect(probes, 2, reason: 'the monotonic clock may stop in sleep');
     });
 
     test('a failing time probe is logged, the health tick goes on', () async {

@@ -94,6 +94,7 @@ Future<void> writeMacSystemReport(MacLayout layout, StringSink out) async {
     ('Copie de secours', layout.spareExecutable),
     ('Commande', layout.commandLink),
     ('Dossier de données', layout.dataDir),
+    ('Copie de l’état', layout.stateCopyDir),
     ('client.token', paths.clientToken.path),
     ('logs', paths.logs.path),
   ]) {

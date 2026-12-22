@@ -519,8 +519,9 @@ abstract interface class MacosE2eOps implements MacE2eOps, MacosExtraOps {
   /// Tries to write [content] to [path] as a non-root user.
   Future<bool> tryWriteFileAsUser(String path, String content);
 
-  /// Deletes `state.json*` in the data directory (as root).
-  Future<CommandOutcome> deleteStateFiles();
+  /// Deletes `state.json*` in the data directory (as root), and the spare
+  /// copy with [withCopy].
+  Future<CommandOutcome> deleteStateFiles({bool withCopy = false});
 
   // --- System DNS & NextDNS API (M-12 / W-14)
 
