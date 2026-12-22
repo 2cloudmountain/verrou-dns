@@ -911,6 +911,7 @@ final class _Model {
         : r.text(active.session.length, alphabet: 'abc');
     for (final char in text.split('')) {
       advance(const Duration(milliseconds: 120));
+      hadUnsavedAdvance = true;
       if (r.chance(0.01)) {
         await engine.handleChallenge(ChallengePaste(p.sessionId));
         log.add('paste in ${p.sessionId}');
