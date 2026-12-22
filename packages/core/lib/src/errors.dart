@@ -55,6 +55,7 @@ abstract final class ErrorCodes {
   static const invalidTimeRange = 'INVALID_TIME_RANGE';
   static const invalidExitPolicy = 'INVALID_EXIT_POLICY';
   static const duplicateBlockId = 'DUPLICATE_BLOCK_ID';
+  static const invalidVpn = 'INVALID_VPN';
 
   // Hardening rules while a lock is active.
   static const lockForbidsRemoval = 'LOCK_FORBIDS_REMOVAL';
@@ -115,6 +116,7 @@ abstract final class ErrorCodes {
   static const setupForbiddenByLock = 'SETUP_FORBIDDEN_BY_LOCK';
   static const nextDnsUnreachable = 'NEXTDNS_UNREACHABLE';
   static const stateUnreadable = 'STATE_UNREADABLE';
+  static const vpnNothingPending = 'VPN_NOTHING_PENDING';
 
   // Uninstallation.
   static const uninstallForbiddenByLock = 'UNINSTALL_FORBIDDEN_BY_LOCK';

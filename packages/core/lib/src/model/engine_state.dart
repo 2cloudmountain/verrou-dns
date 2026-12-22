@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:verroudns_core/src/errors.dart';
 import 'package:verroudns_core/src/json.dart';
 import 'package:verroudns_core/src/model/block.dart';
+import 'package:verroudns_core/src/model/vpn.dart';
 
 /// Persisted state of the engine (the daemon's state file).
 ///
@@ -13,6 +14,8 @@ final class EngineState {
     required Iterable<Block> blocks,
     this.lastKnownTrustedTime,
     this.nextDnsProfileId,
+    this.vpnId = kDefaultVpnId,
+    this.vpnChange,
   }) : blocks = List.unmodifiable(blocks) {
     final ids = <String>{};
     for (final block in this.blocks) {
@@ -36,6 +39,11 @@ final class EngineState {
       ],
       lastKnownTrustedTime: readOptionalInstant(json, 'lastKnownTrustedTime'),
       nextDnsProfileId: _readProfileId(json),
+      vpnId: readField<String?>(json, 'vpn') ?? kDefaultVpnId,
+      vpnChange: switch (json['vpnChange']) {
+        null => null,
+        final Object value => VpnChange.fromJson(asJsonMap(value, 'vpnChange')),
+      },
     );
   }
 
@@ -77,6 +85,13 @@ final class EngineState {
   /// Id of the dedicated NextDNS profile, `null` before the first setup.
   final String? nextDnsProfileId;
 
+  /// The VPN allowed (« Mon VPN »): an id of [kKnownVpns] or [kNoVpnId]. An
+  /// unknown id allows none (see [vpnById]).
+  final String vpnId;
+
+  /// Change of VPN waiting for its delay, `null` when none.
+  final VpnChange? vpnChange;
+
   Block? blockById(String id) {
     for (final block in blocks) {
       if (block.id == id) return block;
@@ -88,10 +103,15 @@ final class EngineState {
     Iterable<Block>? blocks,
     DateTime? lastKnownTrustedTime,
     String? nextDnsProfileId,
+    String? vpnId,
+    VpnChange? vpnChange,
+    bool clearVpnChange = false,
   }) => EngineState(
     blocks: blocks ?? this.blocks,
     lastKnownTrustedTime: lastKnownTrustedTime ?? this.lastKnownTrustedTime,
     nextDnsProfileId: nextDnsProfileId ?? this.nextDnsProfileId,
+    vpnId: vpnId ?? this.vpnId,
+    vpnChange: clearVpnChange ? null : vpnChange ?? this.vpnChange,
   );
 
   JsonMap toJson() => {
@@ -101,6 +121,8 @@ final class EngineState {
         ? null
         : writeInstant(lastKnownTrustedTime!),
     'nextDnsProfileId': nextDnsProfileId,
+    'vpn': vpnId,
+    'vpnChange': vpnChange?.toJson(),
   };
 
   /// Pretty-printed JSON, stable across runs (domains are sorted).

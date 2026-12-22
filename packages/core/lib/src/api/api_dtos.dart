@@ -8,6 +8,7 @@ import 'package:verroudns_core/src/lock/lock.dart';
 import 'package:verroudns_core/src/model/block.dart';
 import 'package:verroudns_core/src/model/block_template.dart';
 import 'package:verroudns_core/src/model/upcoming.dart';
+import 'package:verroudns_core/src/model/vpn.dart';
 import 'package:verroudns_core/src/schedule/schedule.dart';
 
 // Requests and responses of the local API (PLAN §6, decision 006). Shared by
@@ -33,7 +34,7 @@ enum EngineMode {
   /// No NextDNS API key yet: the local DNS filters active blocks itself.
   notConfigured,
 
-  /// NextDNS decides.
+  /// NextDNS answers; the local DNS filters the active blocks too.
   normal,
 
   /// The NextDNS API refuses access (401/403 for 10 min at least): the local
@@ -86,6 +87,7 @@ final class EngineStatus {
     this.build = 0,
     this.apiVersion = kApiVersion,
     this.pendingUpdate,
+    this.bypassList,
   });
 
   factory EngineStatus.fromJson(JsonMap json) => EngineStatus(
@@ -116,6 +118,12 @@ final class EngineStatus {
       null => null,
       final Object value => PendingUpdateView.fromJson(
         asJsonMap(value, 'pendingUpdate'),
+      ),
+    },
+    bypassList: switch (json['bypassList']) {
+      null => null,
+      final Object value => BypassListStatus.fromJson(
+        asJsonMap(value, 'bypassList'),
       ),
     },
   );
@@ -181,6 +189,9 @@ final class EngineStatus {
   /// Verified update waiting to be applied, `null` when none.
   final PendingUpdateView? pendingUpdate;
 
+  /// The downloaded anti-bypass list, `null` from an engine without one.
+  final BypassListStatus? bypassList;
+
   JsonMap toJson() => {
     'version': version,
     'buildMode': buildMode,
@@ -205,7 +216,147 @@ final class EngineStatus {
     'build': build,
     'apiVersion': apiVersion,
     'pendingUpdate': pendingUpdate?.toJson(),
+    'bypassList': bypassList?.toJson(),
   };
+}
+
+/// The downloaded anti-bypass list, in `GET /v1/status` (decision 024).
+@immutable
+final class BypassListStatus {
+  const BypassListStatus({
+    required this.domainCount,
+    required this.updatedAt,
+    this.warning,
+  });
+
+  factory BypassListStatus.fromJson(JsonMap json) => BypassListStatus(
+    domainCount: readField<int>(json, 'domainCount'),
+    updatedAt: readOptionalInstant(json, 'updatedAt'),
+    warning: readField<String?>(json, 'warning'),
+  );
+
+  /// Domains of the list in use, exceptions included; 0 without a list.
+  final int domainCount;
+
+  /// When the list in use was downloaded, `null` without a list.
+  final DateTime? updatedAt;
+
+  /// Why the list is missing or was not updated (French), `null` if all is
+  /// well.
+  final String? warning;
+
+  JsonMap toJson() => {
+    'domainCount': domainCount,
+    'updatedAt': _instantOrNull(updatedAt),
+    'warning': warning,
+  };
+}
+
+/// One choice of « Mon VPN ».
+@immutable
+final class VpnChoice {
+  const VpnChoice({required this.id, required this.name});
+
+  factory VpnChoice.fromJson(JsonMap json) => VpnChoice(
+    id: readField<String>(json, 'id'),
+    name: readField<String>(json, 'name'),
+  );
+
+  /// The choice [id] with its display name.
+  factory VpnChoice.of(String id) => VpnChoice(id: id, name: vpnName(id));
+
+  /// An id of [kKnownVpns], or [kNoVpnId].
+  final String id;
+
+  /// Name to display (French for « Aucun »).
+  final String name;
+
+  JsonMap toJson() => {'id': id, 'name': name};
+}
+
+/// A change of VPN waiting for its delay.
+@immutable
+final class PendingVpnView {
+  const PendingVpnView({
+    required this.vpn,
+    required this.requestedAt,
+    required this.readyAt,
+  });
+
+  factory PendingVpnView.fromJson(JsonMap json) => PendingVpnView(
+    vpn: VpnChoice.fromJson(asJsonMap(json['vpn'], 'vpn')),
+    requestedAt: readOptionalInstant(json, 'requestedAt'),
+    readyAt: readOptionalInstant(json, 'readyAt'),
+  );
+
+  final VpnChoice vpn;
+
+  /// Trusted time the delay counts from, `null` before the first trusted
+  /// time (the delay has not started).
+  final DateTime? requestedAt;
+
+  /// When it will take effect, at the latest: sooner if the last lock ends
+  /// before. `null` while unknown (no trusted time).
+  final DateTime? readyAt;
+
+  JsonMap toJson() => {
+    'vpn': vpn.toJson(),
+    'requestedAt': _instantOrNull(requestedAt),
+    'readyAt': _instantOrNull(readyAt),
+  };
+}
+
+/// `GET /v1/vpn`, and the answer to its `PUT` and `DELETE`: the « Mon VPN »
+/// setting.
+@immutable
+final class VpnView {
+  VpnView({
+    required this.current,
+    required this.pending,
+    required Iterable<VpnChoice> choices,
+  }) : choices = List.unmodifiable(choices);
+
+  factory VpnView.fromJson(JsonMap json) => VpnView(
+    current: VpnChoice.fromJson(asJsonMap(json['current'], 'current')),
+    pending: switch (json['pending']) {
+      null => null,
+      final Object value => PendingVpnView.fromJson(
+        asJsonMap(value, 'pending'),
+      ),
+    },
+    choices: [
+      for (final (i, raw) in readList<Object?>(json, 'choices').indexed)
+        VpnChoice.fromJson(asJsonMap(raw, 'choices[$i]')),
+    ],
+  );
+
+  /// The VPN allowed now.
+  final VpnChoice current;
+
+  /// The change waiting for its delay, `null` when none.
+  final PendingVpnView? pending;
+
+  /// Everything that can be chosen, « Aucun » included.
+  final List<VpnChoice> choices;
+
+  JsonMap toJson() => {
+    'current': current.toJson(),
+    'pending': pending?.toJson(),
+    'choices': [for (final choice in choices) choice.toJson()],
+  };
+}
+
+/// `PUT /v1/vpn`: chooses the VPN to allow ([kNoVpnId]: none).
+@immutable
+final class SetVpnRequest {
+  const SetVpnRequest(this.vpnId);
+
+  factory SetVpnRequest.fromJson(JsonMap json) =>
+      SetVpnRequest(readField<String>(json, 'vpn'));
+
+  final String vpnId;
+
+  JsonMap toJson() => {'vpn': vpnId};
 }
 
 /// A verified update waiting in the engine (decision 018).
