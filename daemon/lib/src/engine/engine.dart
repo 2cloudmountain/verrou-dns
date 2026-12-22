@@ -521,7 +521,7 @@ final class Engine {
     await previous;
     try {
       final lock = blocks.lockOf(_state, id, _time);
-      final refused = validatePasswordAttempt(lock, clock.trustedNow);
+      final refused = validatePasswordAttempt(lock, _ruleNow);
       if (refused.isNotEmpty) throw RuleViolationException(refused);
       final ok = await policy.password!.verify(password);
       final after = await _mutate(

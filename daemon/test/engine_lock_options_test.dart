@@ -454,6 +454,27 @@ void main() {
       expect(h.dns.filter, contains('youtube.com'));
     });
 
+    test('the wait after wrong passwords cannot be avoided', () async {
+      h = await EngineHarness.create();
+      await h.engine.createBlock(youtube());
+      await h.engine.lockBlock('yt', duringSlots(password: 'tiers123'));
+      sleep(const Duration(minutes: 6));
+
+      for (var i = 0; i < kFreePasswordAttempts - 1; i++) {
+        await expectLater(
+          h.engine.startExit('yt', password: 'faux$i'),
+          throwsCodes([ErrorCodes.exitPasswordWrong]),
+        );
+      }
+      // The next failure imposes a wait, counted on the trusted time.
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          h.engine.startExit('yt', password: 'encore$i'),
+          throwsCodes([ErrorCodes.exitRequiresTrustedTime]),
+        );
+      }
+    });
+
     test('a change of VPN does not count its delay from a late '
         'time', () async {
       h = await EngineHarness.create();
