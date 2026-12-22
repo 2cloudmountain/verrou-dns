@@ -201,8 +201,8 @@ void main() {
       expect(
         mac.calls,
         containsAllInOrder([
-          'chown root:wheel ${layout.installedExecutable}',
-          'chmod 755 ${layout.installedExecutable}',
+          'chown root:wheel ${layout.installedExecutable}.new',
+          'chmod 755 ${layout.installedExecutable}.new',
         ]),
       );
       expect(mac.calls, contains(startsWith('chmod 644')));

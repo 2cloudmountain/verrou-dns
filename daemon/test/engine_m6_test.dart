@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:test/test.dart';
+import 'package:verroudns_core/verroudns_core.dart';
 import 'package:verroudns_daemon/verroudns_daemon.dart';
 
 import 'support/engine_fakes.dart';
@@ -25,6 +26,26 @@ void main() {
         expect(system.runs, 2);
       },
     );
+
+    test('an uninstallation waits for the run in progress, which would put '
+        'back what it removes', () async {
+      final system = _SlowSystem();
+      var enforcingDuringRemoval = false;
+      final h = await EngineHarness.create(
+        system: system,
+        uninstaller: (_) async => enforcingDuringRemoval = system.isEnforcing,
+      );
+      final run = h.engine.enforceSystem();
+      await h.engine.uninstall(const UninstallRequest());
+      // Past the delay left for the answer of the API.
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      system.release();
+      await run;
+      await h.engine.done;
+
+      expect(enforcingDuringRemoval, isFalse);
+      expect(system.runs, 1);
+    });
 
     test('a network change also drops the DNS connections', () async {
       final system = _SlowSystem()..release();
@@ -56,6 +77,7 @@ final class _SlowSystem implements SystemAdapter {
   int runs = 0;
   int _active = 0;
   int maxConcurrent = 0;
+  bool get isEnforcing => _active > 0;
 
   void release() {
     if (!_gate.isCompleted) _gate.complete();

@@ -69,8 +69,13 @@ final class WindowsUninstaller {
     final guardian = layout.guardianService;
     try {
       if (services.query(guardian) != null) {
-        services.stop(guardian);
-        await _waitStopped(guardian);
+        try {
+          services.stop(guardian);
+          await _waitStopped(guardian);
+        } on Object catch (e) {
+          // Still deleted below: Windows then removes it once it stops.
+          problem('service $guardian : $e');
+        }
         services.delete(guardian);
         log('Désinstallation : service $guardian supprimé.');
       }

@@ -234,7 +234,8 @@ final class MacInstaller {
     }
     if (FileSystemEntity.typeSync(link.path, followLinks: false) !=
         FileSystemEntityType.notFound) {
-      await File(link.path).delete();
+      // A dangling link is not a file: `File.delete` would refuse it.
+      await _deleteFile(link.path);
     }
     await link.create(layout.installedExecutable);
     // The link's own mode counts on macOS: under this process's umask it

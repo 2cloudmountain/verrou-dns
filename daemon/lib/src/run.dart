@@ -32,6 +32,7 @@ import 'package:verroudns_daemon/src/storage/engine_config.dart';
 import 'package:verroudns_daemon/src/storage/nextdns_leftovers.dart';
 import 'package:verroudns_daemon/src/storage/state_copy.dart';
 import 'package:verroudns_daemon/src/storage/state_store.dart';
+import 'package:verroudns_daemon/src/system/binary_files.dart';
 import 'package:verroudns_daemon/src/system/command_runner.dart';
 import 'package:verroudns_daemon/src/system/descriptor_watch.dart';
 import 'package:verroudns_daemon/src/system/macos/launchd.dart';
@@ -46,6 +47,7 @@ import 'package:verroudns_daemon/src/system/windows/registry.dart';
 import 'package:verroudns_daemon/src/system/windows/service_guard.dart';
 import 'package:verroudns_daemon/src/system/windows/service_manager.dart';
 import 'package:verroudns_daemon/src/system/windows/windows_cli.dart';
+import 'package:verroudns_daemon/src/system/windows/windows_installer.dart';
 import 'package:verroudns_daemon/src/system/windows/windows_layout.dart';
 import 'package:verroudns_daemon/src/system/windows/windows_state_copy.dart';
 import 'package:verroudns_daemon/src/system/windows/windows_uninstaller.dart';
@@ -107,7 +109,7 @@ final class _Host {
     this.uninstaller,
     this.releaseInstaller,
     this.onStarted,
-    this.onAdminTokenCreated,
+    this.onTokenCreated,
   });
 
   final DataPaths paths;
@@ -132,9 +134,15 @@ final class _Host {
   final void Function() Function(Engine engine, void Function(String) log)?
   onStarted;
 
-  /// Gives `admin.token` the rights `install` gives it, when the engine had
-  /// to create it again (Windows: readable by the Administrators).
-  final Future<void> Function(void Function(String) log)? onAdminTokenCreated;
+  /// Gives a token the rights `install` gives it, when the engine had to
+  /// create it again: `client.token` is for every user, `admin.token` for
+  /// the administrators.
+  final Future<void> Function(
+    File token,
+    void Function(String) log, {
+    required bool admin,
+  })?
+  onTokenCreated;
 }
 
 /// `verroudns run --dry-run` (user mode, nothing changed on the system,
@@ -231,14 +239,23 @@ Future<int> runEngine(
     degraded = DegradedMode(store: sinceStore, since: sinceStore.read());
     state = EngineState.initial();
   }
-  final token = loadOrCreateClientToken(paths.clientToken, Random.secure());
-  // Written by `install` with its rights; recreated here only if missing,
-  // so that `uninstall` keeps working (decision 015, F5).
-  final adminTokenWasMissing = readClientToken(paths.adminToken) == null;
-  final adminToken = loadOrCreateClientToken(paths.adminToken, Random.secure());
-  if (adminTokenWasMissing) {
-    await host.onAdminTokenCreated?.call(logger.forComponent('system'));
+  // Both are written by `install` with their rights; recreated here only if
+  // missing, so that the app and `uninstall` keep working (decision 015, F5).
+  Future<String> loadToken(File file, {required bool admin}) async {
+    final missing = readClientToken(file) == null;
+    final token = loadOrCreateClientToken(file, Random.secure());
+    if (missing) {
+      await host.onTokenCreated?.call(
+        file,
+        logger.forComponent('system'),
+        admin: admin,
+      );
+    }
+    return token;
   }
+
+  final token = await loadToken(paths.clientToken, admin: false);
+  final adminToken = await loadToken(paths.adminToken, admin: true);
 
   final monotonic = StopwatchMonotonicClock();
   final clock = TrustedClock(
@@ -468,6 +485,15 @@ _Host _dryRunHost(RunOptions options) {
   );
 }
 
+void _logTokenCreated(
+  File token,
+  CommandResult rights,
+  void Function(String) log,
+) {
+  final name = token.uri.pathSegments.last;
+  log('$name recréé${rights.ok ? '' : ', droits en échec : $rights'}.');
+}
+
 _Host _windowsHost(SystemClock systemClock) {
   final layout = WindowsLayout.fromEnvironment();
   final paths = layout.dataPaths;
@@ -483,18 +509,14 @@ _Host _windowsHost(SystemClock systemClock) {
     retryDnsBind: true,
     description: 'service Windows ${layout.engineService}.',
     stateCopy: windowsStateCopy(layout, commands),
-    onAdminTokenCreated: (log) async {
+    onTokenCreated: (token, log, {required admin}) async {
       final result = await commands.run('icacls.exe', [
-        paths.adminToken.path,
+        token.path,
         '/grant',
-        '$kAdministratorsSid:R',
+        '${admin ? kAdministratorsSid : kUsersSid}:R',
         '/Q',
       ]);
-      log(
-        result.ok
-            ? 'admin.token recréé (lisible par les Administrateurs).'
-            : 'admin.token recréé, droits en échec : $result',
-      );
+      _logTokenCreated(token, result, log);
     },
     releaseInstaller: WindowsReleaseInstaller(
       layout: layout,
@@ -508,6 +530,12 @@ _Host _windowsHost(SystemClock systemClock) {
       now: systemClock.now,
     ).call,
     onStarted: (engine, log) {
+      for (final path in [
+        layout.installedExecutable,
+        '${paths.bin.path}\\${layout.executableName}',
+      ]) {
+        deleteAsideBinaries(File(path));
+      }
       final guard = ServiceGuard(
         services: services,
         commands: commands,
@@ -546,9 +574,19 @@ _Host _macHost(SystemClock systemClock) {
     retryDnsBind: true,
     description: 'service launchd ${layout.label(LaunchdJob.engine)}.',
     stateCopy: macStateCopy(layout, commands),
+    onTokenCreated: (token, log, {required admin}) async {
+      final result = await commands.run('/bin/chmod', [
+        if (admin) '600' else '644',
+        token.path,
+      ]);
+      _logTokenCreated(token, result, log);
+    },
     uninstaller: realMacUninstaller(layout, adapter, systemClock.now).call,
     releaseInstaller: MacReleaseInstaller(layout: layout, commands: commands),
     onStarted: (engine, log) {
+      for (final path in [layout.installedExecutable, layout.spareExecutable]) {
+        deleteAsideBinaries(File(path));
+      }
       final guard = LaunchdGuard(
         launchd: LaunchdControl(commands),
         commands: commands,

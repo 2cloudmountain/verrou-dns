@@ -100,6 +100,13 @@ void main() {
       expect(File(layout.installedExecutable).existsSync(), isFalse);
     });
 
+    test('replaces a command link that leads nowhere', () async {
+      final link = Link(layout.commandLink)
+        ..createSync('${root.path}/nowhere', recursive: true);
+      await installer().install();
+      expect(link.targetSync(), layout.installedExecutable);
+    });
+
     test('refuses with every reason and changes nothing', () async {
       final ks = File('${root.path}/killswitch')..writeAsStringSync('');
       final refused = installer(

@@ -16,6 +16,7 @@ import 'package:verroudns_daemon/src/system/macos/macos_system_adapter.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_tools.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_uninstaller.dart';
 import 'package:verroudns_daemon/src/system/open_file_limit.dart';
+import 'package:verroudns_daemon/src/system/orphan_restore.dart';
 import 'package:verroudns_daemon/src/system/protected_domains.dart';
 import 'package:verroudns_daemon/src/system/system_adapter.dart';
 import 'package:verroudns_daemon/src/system/uninstall_marker.dart';
@@ -186,7 +187,17 @@ Future<int> macUninstall({
       return 1;
     }
   } else {
-    out.writeln('Aucun service VerrouDNS : nettoyage des fichiers seulement.');
+    out.writeln('Aucun service VerrouDNS : restauration, puis nettoyage.');
+    final restored = await restoreWithoutEngine(
+      system: realMacAdapter(layout, log: out.writeln),
+      dataDir: layout.dataPaths.directory,
+      log: out.writeln,
+    );
+    if (!restored) {
+      err.writeln('Données gardées dans ${layout.dataDir}.');
+      _printEmergency(err, layout);
+      return 1;
+    }
   }
   _printReport(out, layout);
   await _removeLeftovers(out, layout);

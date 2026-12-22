@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:meta/meta.dart';
@@ -35,10 +36,19 @@ abstract interface class CommandRunner {
 /// [CommandRunner] with `Process` (output decoded with the system code
 /// page). [echo] receives each command before it runs (`install` prints
 /// every command, decisions 009 §5 and 011 §6).
+///
+/// A command still running after [timeout] is killed and counts as failed:
+/// waiting for it forever would stop the enforcement and the guardians.
 final class ProcessCommandRunner implements CommandRunner {
-  ProcessCommandRunner({this.echo});
+  ProcessCommandRunner({this.echo, this.timeout = const Duration(minutes: 1)});
 
   final void Function(String commandLine)? echo;
+
+  /// Longer than the slowest normal command (a first PowerShell start).
+  final Duration timeout;
+
+  /// Exit code of a killed command.
+  static const timedOut = -1;
 
   @override
   Future<CommandResult> run(
@@ -47,21 +57,34 @@ final class ProcessCommandRunner implements CommandRunner {
     String? stdin,
   }) async {
     echo?.call(formatCommandLine(executable, arguments));
-    if (stdin == null) {
-      final result = await Process.run(executable, arguments);
-      return CommandResult(
-        result.exitCode,
-        '${result.stdout}'.trim(),
-        '${result.stderr}'.trim(),
-      );
-    }
     final process = await Process.start(executable, arguments);
-    final out = process.stdout.transform(systemEncoding.decoder).join();
-    final err = process.stderr.transform(systemEncoding.decoder).join();
-    process.stdin.write(stdin);
-    await process.stdin.close();
-    final code = await process.exitCode;
-    return CommandResult(code, (await out).trim(), (await err).trim());
+    final finished = _collect(process);
+    if (stdin != null) {
+      // A command that ends without reading its input is judged by its exit
+      // code, not by the broken pipe.
+      process.stdin.write(stdin);
+      unawaited(process.stdin.close().catchError((Object _) {}));
+    }
+    return await finished.timeout(
+      timeout,
+      onTimeout: () {
+        process.kill(ProcessSignal.sigkill);
+        return CommandResult(
+          timedOut,
+          '',
+          'interrompue après ${timeout.inSeconds} s sans réponse',
+        );
+      },
+    );
+  }
+
+  static Future<CommandResult> _collect(Process process) async {
+    final (out, err, code) = await (
+      process.stdout.transform(systemEncoding.decoder).join(),
+      process.stderr.transform(systemEncoding.decoder).join(),
+      process.exitCode,
+    ).wait;
+    return CommandResult(code, out.trim(), err.trim());
   }
 }
 

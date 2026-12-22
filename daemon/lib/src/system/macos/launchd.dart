@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:verroudns_core/verroudns_core.dart';
+import 'package:verroudns_daemon/src/system/binary_files.dart';
 import 'package:verroudns_daemon/src/system/command_runner.dart';
 import 'package:verroudns_daemon/src/system/file_hash.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_layout.dart';
@@ -207,9 +208,9 @@ final class LaunchdGuard {
         !UpdatePaths(layout.dataPaths).pending.existsSync()) {
       final wanted = await hashFile(spare);
       if (wanted != null && await hashFile(exe) != wanted) {
-        final stamp = DateTime.now().toUtc().millisecondsSinceEpoch;
-        await exe.rename('${exe.path}.replaced-$stamp');
-        _log('Gardien : binaire remplacé, mis de côté : ${exe.path}');
+        await replaceBinary(spare, exe, finish: _finishBinary, keepAside: true);
+        _log('Gardien : binaire remplacé, remis en place : ${exe.path}');
+        repaired = true;
       }
     }
     if (!exe.existsSync()) {
@@ -221,9 +222,7 @@ final class LaunchdGuard {
         await exe.parent.create(recursive: true);
         await _chmod('1755', exe.parent.path);
       }
-      await spare.copy(exe.path);
-      await _run(['/usr/sbin/chown', 'root:wheel', exe.path]);
-      await _chmod('755', exe.path);
+      await replaceBinary(spare, exe, finish: _finishBinary);
       _log('Gardien : binaire remis en place : ${exe.path}');
       repaired = true;
     }
@@ -237,6 +236,11 @@ final class LaunchdGuard {
       repaired = true;
     }
     return repaired;
+  }
+
+  Future<void> _finishBinary(File fresh) async {
+    await _run(['/usr/sbin/chown', 'root:wheel', fresh.path]);
+    await _chmod('755', fresh.path);
   }
 
   Future<void> _chmod(String mode, String path) =>

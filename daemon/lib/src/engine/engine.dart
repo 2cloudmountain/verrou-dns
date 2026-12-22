@@ -631,6 +631,11 @@ final class Engine {
     _uninstalling = true;
     _log('DÉSINSTALLATION ($reason) : restauration du système et retrait.');
     try {
+      // A run already started would put back what is about to be removed.
+      await _enforcing?.timeout(
+        const Duration(seconds: 30),
+        onTimeout: () => _log('Application système toujours en cours.'),
+      );
       await bypassList?.pauseWrites();
       await store.pauseCopy();
       await uninstaller!(_log);

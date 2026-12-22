@@ -360,7 +360,10 @@ final class WindowsInstaller {
   Future<void> _removeService(String name) async {
     if (services.query(name) == null) return;
     await commands.run(layout.wrapperExe(name), ['stop']);
-    await commands.run(layout.wrapperExe(name), ['uninstall']);
+    final result = await commands.run(layout.wrapperExe(name), ['uninstall']);
+    if (services.query(name) != null) {
+      throw StateError('le service est toujours là ($result)');
+    }
   }
 
   Future<void> _restoreSystem() async {

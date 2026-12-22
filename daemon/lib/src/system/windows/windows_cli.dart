@@ -7,6 +7,7 @@ import 'package:verroudns_daemon/src/cli/api_client.dart';
 import 'package:verroudns_daemon/src/cli/cli_format.dart';
 import 'package:verroudns_daemon/src/storage/client_token.dart';
 import 'package:verroudns_daemon/src/system/command_runner.dart';
+import 'package:verroudns_daemon/src/system/orphan_restore.dart';
 import 'package:verroudns_daemon/src/system/protected_domains.dart';
 import 'package:verroudns_daemon/src/system/system_adapter.dart';
 import 'package:verroudns_daemon/src/system/uninstall_marker.dart';
@@ -156,7 +157,17 @@ Future<int> windowsUninstall({
       return 1;
     }
   } else {
-    out.writeln('Aucun service VerrouDNS : nettoyage des fichiers seulement.');
+    out.writeln('Aucun service VerrouDNS : restauration, puis nettoyage.');
+    final restored = await restoreWithoutEngine(
+      system: realWindowsAdapter(layout),
+      dataDir: layout.dataPaths.directory,
+      log: out.writeln,
+    );
+    if (!restored) {
+      err.writeln('Données gardées dans ${layout.dataDir}.');
+      _printEmergency(err, layout);
+      return 1;
+    }
   }
   _printReport(out, layout);
   await _removeLeftovers(out, layout);
