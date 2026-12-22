@@ -812,7 +812,8 @@ void main() {
       expect(paths.pending.existsSync(), isFalse);
 
       expect(await h.engine.confirmUpdateStartup(), isNull);
-      await Future<void>.delayed(const Duration(milliseconds: 500));
+      // The engine stops once the binaries are replaced.
+      await h.engine.done.timeout(const Duration(seconds: 20));
       expect(installer.putCalls, ['new-binary']);
       expect(h.engine.restartRequested, isTrue);
       expect(paths.pending.existsSync(), isTrue);
@@ -838,7 +839,7 @@ void main() {
         ErrorCodes.updateInProgress,
       );
       gate.complete();
-      await h.engine.done.timeout(const Duration(seconds: 5));
+      await h.engine.done.timeout(const Duration(seconds: 20));
       expect(h.engine.restartRequested, isTrue);
     });
   });
