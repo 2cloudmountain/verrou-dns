@@ -398,11 +398,20 @@ void main() {
   });
 
   /// Retries [check] until it holds (the server sees closed connections a
-  /// little later than the client).
+  /// little later than the client). Until then it may also cut the new
+  /// connection: an [IOException] means "not yet".
   Future<void> eventually(Future<bool> Function() check) async {
     final deadline = DateTime.now().add(const Duration(seconds: 5));
-    while (!await check()) {
-      if (DateTime.now().isAfter(deadline)) fail('condition never met');
+    while (true) {
+      Object? error;
+      try {
+        if (await check()) return;
+      } on IOException catch (e) {
+        error = e;
+      }
+      if (DateTime.now().isAfter(deadline)) {
+        fail('condition never met (last error: $error)');
+      }
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
   }
