@@ -161,6 +161,24 @@ void main() {
 
       expect(() => EngineConfig.load(paths.config), throwsFormatException);
     });
+
+    test('a config.json nested very deep is a format error', () {
+      // Regression (fuzzer, 2026-12-24): quoting the value in the error
+      // overflowed the stack.
+      final deep = '${'[' * 200000}${']' * 200000}';
+      for (final text in [
+        deep,
+        '{"schemaVersion": 1, "fallbackUpstreams": [$deep]}',
+        '''
+{"schemaVersion": 1, "fallbackUpstreams": [
+  {"label": "X", "url": "https://x.example/dns-query", "ips": [$deep]}
+]}''',
+      ]) {
+        paths.config.writeAsStringSync(text);
+
+        expect(() => EngineConfig.load(paths.config), throwsFormatException);
+      }
+    });
   });
 
   group('defaultUserDataDirectory', () {

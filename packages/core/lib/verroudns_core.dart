@@ -12,7 +12,7 @@ export 'src/errors.dart';
 export 'src/filter/bypass_list.dart';
 export 'src/http/http_date.dart';
 export 'src/http/http_transport.dart';
-export 'src/json.dart' show JsonMap, asJsonMap;
+export 'src/json.dart' show JsonMap, asJsonMap, describeJson;
 export 'src/lock/exit_password.dart';
 export 'src/lock/lock.dart';
 export 'src/lock/lock_exit.dart';

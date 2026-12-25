@@ -98,7 +98,10 @@ final class EngineConfig {
         if (ip is String && InternetAddress.tryParse(ip) != null)
           ip
         else
-          throw FormatException('config: invalid IP address $ip'),
+          throw FormatException(
+            'config: invalid IP address '
+            '${ip is String ? ip : describeJson(ip)}',
+          ),
     ];
   }
 

@@ -124,7 +124,8 @@ void declareFuzzTests(List<FuzzTarget> targets, {required int seed}) {
       '${target.name}: ${target.description}',
       () =>
           runFuzzTarget(target, seed: seed, iterations: target.testIterations),
-      timeout: const Timeout(Duration(seconds: 60)),
+      // `engine-model` alone takes about 45 s on the Windows CI machines.
+      timeout: const Timeout(Duration(minutes: 2)),
     );
   }
 }

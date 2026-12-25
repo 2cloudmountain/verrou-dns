@@ -6,10 +6,25 @@ library;
 
 typedef JsonMap = Map<String, Object?>;
 
+/// The kind of a JSON [value], for error messages. The value itself is never
+/// quoted: printing one nested very deep overflows the stack, and it may be
+/// a secret.
+String describeJson(Object? value) => switch (value) {
+  null => 'null',
+  String() => 'a string',
+  num() => 'a number',
+  bool() => 'a boolean',
+  List() => 'a list',
+  Map() => 'an object',
+  _ => 'an unknown value',
+};
+
 /// Casts [value] to a JSON object or throws.
 JsonMap asJsonMap(Object? value, String context) {
   if (value is Map<String, Object?>) return value;
-  throw FormatException('$context: expected a JSON object, got $value');
+  throw FormatException(
+    '$context: expected a JSON object, got ${describeJson(value)}',
+  );
 }
 
 /// Reads a required field of type [T] (which may itself be nullable).
@@ -20,7 +35,7 @@ T readField<T>(JsonMap json, String key) {
   final value = json[key];
   if (value is T) return value;
   throw FormatException(
-    'Field "$key": expected $T, got ${value.runtimeType} ($value)',
+    'Field "$key": expected $T, got ${describeJson(value)}',
   );
 }
 
@@ -32,7 +47,9 @@ List<T> readList<T>(JsonMap json, String key) {
       if (item is T)
         item
       else
-        throw FormatException('Field "$key[$i]": expected $T, got $item'),
+        throw FormatException(
+          'Field "$key[$i]": expected $T, got ${describeJson(item)}',
+        ),
   ];
 }
 
@@ -103,5 +120,7 @@ int checkSchemaVersion(JsonMap json, {required int supported}) {
 /// Casts [value] to a JSON array or throws.
 List<Object?> asJsonList(Object? value, String context) {
   if (value is List<Object?>) return value;
-  throw FormatException('$context: expected a JSON array, got $value');
+  throw FormatException(
+    '$context: expected a JSON array, got ${describeJson(value)}',
+  );
 }
