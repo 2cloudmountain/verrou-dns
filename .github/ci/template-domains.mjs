@@ -214,6 +214,13 @@ async function deadDomains(domains) {
   return result;
 }
 
+// Control: `.invalid` never exists (RFC 2606). Otherwise "none" proves
+// nothing.
+const control = await deadDomains(['control.invalid']);
+if (control.dead.length !== 1) {
+  throw new Error(`the lookup check is broken: ${JSON.stringify(control)}`);
+}
+
 // Before the browser: execFileSync would freeze the pages.
 const ytDlp = ytDlpHosts();
 const browser = await chromium.launch();
