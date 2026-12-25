@@ -150,29 +150,50 @@ class _NewBlockDialog extends ConsumerWidget {
         ),
         const Divider(),
         if (templates.value case final list?)
-          for (final template in list)
-            SimpleDialogOption(
-              onPressed: () => choose(template),
-              child: ListTile(
-                leading: const Icon(Icons.copy_all),
-                title: Text(template.name),
-                subtitle: Text(
-                  template.description.isNotEmpty
-                      ? template.description
-                      : '${template.domains.length} domaines',
+          for (final (kind, title, icon) in const [
+            (TemplateKind.category, 'Catégories', Icons.category_outlined),
+            (TemplateKind.service, 'Sites et applications', Icons.copy_all),
+          ])
+            if (list.where((t) => t.kind == kind).toList() case final group
+                when group.isNotEmpty) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 12, 24, 4),
+                child: Text(
+                  title,
+                  style: Theme.of(context).textTheme.titleSmall,
                 ),
               ),
-            )
-        else if (templates.error case final error?)
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Text(errorMessage(error)),
-          )
-        else
-          const Padding(
-            padding: EdgeInsets.all(16),
-            child: Center(child: CircularProgressIndicator()),
-          ),
+              if (kind == TemplateKind.category)
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 24),
+                  child: Text(
+                    'Les sites les plus connus, pas tous. La liste se '
+                    'complète ensuite.',
+                  ),
+                ),
+              for (final template in group)
+                SimpleDialogOption(
+                  onPressed: () => choose(template),
+                  child: ListTile(
+                    leading: Icon(icon),
+                    title: Text(template.name),
+                    subtitle: Text(
+                      template.description.isNotEmpty
+                          ? template.description
+                          : '${template.domains.length} domaines',
+                    ),
+                  ),
+                ),
+            ] else if (templates.error case final error?)
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(errorMessage(error)),
+              )
+            else
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Center(child: CircularProgressIndicator()),
+              ),
       ],
     );
   }

@@ -1,11 +1,11 @@
-// Which host names do YouTube, Reddit, X, Instagram and TikTok really
-// contact, and which of them the block templates miss (decision 001,
+// Which host names do the services of the block templates really contact, and which of them the block templates miss (decision 001,
 // checklist m1.md part 2). Opens each service in a headless Chromium, plus
 // yt-dlp for YouTube, records every requested host, then compares with
 // assets/templates/<id>.json. Read-only: changes nothing on the machine.
 //
 //   node .github/ci/template-domains.mjs [outDir]
 import { execFileSync } from 'node:child_process';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
@@ -40,6 +40,22 @@ const services = {
     'https://www.tiktok.com/@tiktok',
     'https://www.tiktok.com/explore',
   ],
+  // Categories: the main sites not covered by a service above.
+  social: ['https://www.facebook.com/', 'https://www.threads.com/',
+    'https://www.snapchat.com/', 'https://www.pinterest.com/', 'https://bsky.app/'],
+  video: ['https://www.twitch.tv/', 'https://www.netflix.com/fr/',
+    'https://www.disneyplus.com/', 'https://www.primevideo.com/',
+    'https://www.dailymotion.com/', 'https://www.france.tv/', 'https://www.arte.tv/fr/'],
+  games: ['https://store.steampowered.com/', 'https://store.epicgames.com/',
+    'https://www.roblox.com/', 'https://poki.com/', 'https://www.chess.com/'],
+  news: ['https://www.lemonde.fr/', 'https://www.lefigaro.fr/',
+    'https://www.francetvinfo.fr/', 'https://www.bfmtv.com/', 'https://www.bbc.com/'],
+  shopping: ['https://www.amazon.fr/', 'https://www.amazon.com/', 'https://www.vinted.fr/',
+    'https://www.leboncoin.fr/', 'https://www.temu.com/', 'https://www.shein.com/'],
+  gambling: ['https://www.fdj.fr/', 'https://www.winamax.fr/',
+    'https://www.betclic.fr/', 'https://www.pmu.fr/'],
+  dating: ['https://tinder.com/', 'https://bumble.com/', 'https://hinge.co/',
+    'https://www.meetic.fr/'],
 };
 
 function covered(host, domains) {
@@ -68,6 +84,24 @@ function hostOf(url) {
   }
 }
 
+// At most this many pages at once, all services together: more would
+// starve the runner's 4 cores and miss late requests.
+const maxPages = 6;
+let running = 0;
+const waiting = [];
+
+async function limited(task) {
+  if (running >= maxPages) await new Promise((next) => waiting.push(next));
+  else running++;
+  try {
+    return await task();
+  } finally {
+    const next = waiting.shift();
+    if (next) next();
+    else running--;
+  }
+}
+
 async function browse(browser, urls) {
   const hosts = new Map(); // host -> number of requests
   const notes = [];
@@ -79,7 +113,7 @@ async function browse(browser, urls) {
     const host = hostOf(request.url());
     if (host) hosts.set(host, (hosts.get(host) ?? 0) + 1);
   });
-  for (const url of urls) {
+  await Promise.all(urls.map((url) => limited(async () => {
     console.log(`${new Date().toISOString()} ${url}`);
     const page = await context.newPage();
     try {
@@ -88,7 +122,7 @@ async function browse(browser, urls) {
       notes.push(`${url} → ERREUR ${String(e.message).split('\n')[0]}`);
     }
     await withTimeout(page.close(), 10000, 'close').catch(() => {});
-  }
+  })));
   await withTimeout(context.close(), 15000, 'context').catch(() => {});
   return { hosts, notes };
 }
@@ -156,18 +190,51 @@ function ytDlpHosts() {
   return { hosts, notes };
 }
 
+// Template domains that no longer exist: neither an address nor a zone.
+// `error` is a failed lookup, which proves nothing.
+async function deadDomains(domains) {
+  const resolver = new dns.Resolver({ timeout: 4000, tries: 3 });
+  resolver.setServers(['1.1.1.1', '8.8.8.8']);
+  const result = { dead: [], error: [] };
+  await Promise.all(domains.map(async (domain) => {
+    const codes = [];
+    for (const type of ['A', 'NS']) {
+      try {
+        await resolver.resolve(domain, type);
+        codes.length = 0;
+        break;
+      } catch (e) {
+        codes.push(e.code);
+      }
+    }
+    if (codes.length === 0) return;
+    const gone = codes.every((c) => ['ENOTFOUND', 'ENODATA'].includes(c));
+    result[gone ? 'dead' : 'error'].push(domain);
+  }));
+  return result;
+}
+
+// Control: `.invalid` never exists (RFC 2606). Otherwise "none" proves
+// nothing.
+const control = await deadDomains(['control.invalid']);
+if (control.dead.length !== 1) {
+  throw new Error(`the lookup check is broken: ${JSON.stringify(control)}`);
+}
+
+// Before the browser: execFileSync would freeze the pages.
+const ytDlp = ytDlpHosts();
 const browser = await chromium.launch();
 const report = {};
-for (const [id, urls] of Object.entries(services)) {
+for (const id of Object.keys(services)) report[id] = null; // Keeps the order.
+await Promise.all(Object.entries(services).map(async ([id, urls]) => {
   console.log(`== ${id}`);
   const template = JSON.parse(
     fs.readFileSync(path.join('assets', 'templates', `${id}.json`), 'utf8'),
   );
   const { hosts, notes } = await browse(browser, urls);
   if (id === 'youtube') {
-    const extra = ytDlpHosts();
-    for (const [h, n] of extra.hosts) hosts.set(h, (hosts.get(h) ?? 0) + n);
-    notes.push(...extra.notes);
+    for (const [h, n] of ytDlp.hosts) hosts.set(h, (hosts.get(h) ?? 0) + n);
+    notes.push(...ytDlp.notes);
   }
   const bySite = {};
   for (const [host, count] of [...hosts].sort()) {
@@ -179,8 +246,9 @@ for (const [id, urls] of Object.entries(services)) {
   const unused = template.domains.filter(
     (d) => ![...hosts.keys()].some((h) => covered(h, [d])),
   );
-  report[id] = { notes, bySite, unusedTemplateDomains: unused };
-}
+  const lookups = await deadDomains(template.domains);
+  report[id] = { notes, bySite, unusedTemplateDomains: unused, lookups };
+}));
 await browser.close();
 
 fs.mkdirSync(outDir, { recursive: true });
@@ -201,6 +269,8 @@ for (const [id, r] of Object.entries(report)) {
     md += `| ${s} | ${v.covered ? 'oui' : '**non**'} | ${names} |\n`;
   }
   md += `\nTemplate domains never seen: ${r.unusedTemplateDomains.join(', ') || 'none'}\n`;
+  md += `\nTemplate domains that do not exist: ${r.lookups.dead.join(', ') || 'none'}\n`;
+  md += `\nLookups failed: ${r.lookups.error.join(', ') || 'none'}\n`;
 }
 fs.writeFileSync(path.join(outDir, 'template-domains.md'), md);
 if (process.env.GITHUB_STEP_SUMMARY) {

@@ -196,6 +196,23 @@ String _formatExit(ExitPolicy policy) {
   return parts.isEmpty ? 'aucune (attendre la fin)' : parts.join(' puis ');
 }
 
+/// The templates, one group per kind.
+String formatTemplates(List<BlockTemplate> templates) {
+  final out = StringBuffer();
+  for (final (kind, title) in const [
+    (TemplateKind.category, 'Catégories (sites les plus connus) :'),
+    (TemplateKind.service, 'Sites et applications :'),
+  ]) {
+    final group = templates.where((t) => t.kind == kind);
+    if (group.isEmpty) continue;
+    out.writeln(title);
+    for (final template in group) {
+      out.writeln('  ${formatTemplate(template)}');
+    }
+  }
+  return out.toString();
+}
+
 String formatTemplate(BlockTemplate t) =>
     '${t.id}  « ${t.name} »  ${t.domains.length} domaine(s)'
     '${t.description.isEmpty ? '' : ' — ${t.description}'}';

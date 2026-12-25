@@ -428,6 +428,13 @@ void main() {
 
       (code, out, err) = await cli(['template', 'list']);
       expect(out, contains('youtube'));
+      expect(
+        formatTemplates(builtInTemplates()),
+        stringContainsInOrder([
+          'Catégories', 'shopping', 'video', //
+          'Sites et applications', 'instagram', 'youtube',
+        ]),
+      );
     });
 
     test('vpn show, set and cancel', () async {

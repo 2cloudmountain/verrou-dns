@@ -422,9 +422,7 @@ final class _Commands {
         await _vpn(_sub(command, ['show', 'set', 'cancel']));
       case 'template':
         _sub(command, ['list']);
-        for (final template in await client.templates()) {
-          out.writeln(formatTemplate(template));
-        }
+        out.write(formatTemplates(await client.templates()));
       case 'block':
         await _block(
           _sub(command, ['list', 'show', 'add', 'update', 'delete']),
