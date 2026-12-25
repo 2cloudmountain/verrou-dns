@@ -205,6 +205,20 @@ void main() {
     expect(find.textContaining('Connexion au moteur perdue'), findsOneWidget);
   });
 
+  testWidgets('« Abandonner » asks before losing what is typed', (
+    tester,
+  ) async {
+    await open(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyA, character: 'a');
+    await tester.pump();
+    await tester.tap(find.text('Abandonner'));
+    await tester.pumpAndSettle();
+    expect(find.text('Abandonner le défi ?'), findsOneWidget);
+    await tester.tap(find.text('Annuler'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ChallengePage), findsOneWidget);
+  });
+
   testWidgets('a right click opens no menu', (tester) async {
     await open(tester);
     await tester.tap(find.textContaining('/ 5'), buttons: kSecondaryButton);

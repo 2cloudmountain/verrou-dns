@@ -5,40 +5,8 @@ import 'package:verroudns_core/verroudns_core.dart';
 import 'package:verroudns_daemon/src/storage/data_paths.dart';
 import 'package:verroudns_daemon/src/storage/state_store.dart';
 
-// Files of the degraded mode (decision 009 §7): the NextDNS profile id kept
-// apart from the state, the start of the degraded mode, and the journal of
-// every entry into it.
-
-/// `profile.json`: the last known NextDNS profile id.
-final class ProfileStore {
-  ProfileStore(this.file);
-
-  final File file;
-
-  /// The stored id, `null` when missing, unreadable or not a valid id.
-  String? read() {
-    try {
-      if (!file.existsSync()) return null;
-      final json = asJsonMap(jsonDecode(file.readAsStringSync()), 'profile');
-      final id = json['profileId'];
-      return id is String && EngineState.isValidProfileId(id) ? id : null;
-    } on Object {
-      return null;
-    }
-  }
-
-  /// Writes [profileId] atomically (no-op when already stored).
-  Future<void> write(String profileId) async {
-    if (read() == profileId) return;
-    await file.parent.create(recursive: true);
-    final temp = File('${file.path}.tmp');
-    await temp.writeAsString(
-      jsonEncode({'schemaVersion': 1, 'profileId': profileId}),
-      flush: true,
-    );
-    await temp.rename(file.path);
-  }
-}
+// Files of the degraded mode (decision 009 §7): its start, and the journal
+// of every entry into it.
 
 /// `degraded-since.json`: when the degraded mode started (trusted time).
 /// Kept across restarts; the earliest date wins.

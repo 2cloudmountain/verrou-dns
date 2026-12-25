@@ -9,8 +9,7 @@ import 'package:meta/meta.dart';
 /// else; single addresses or CIDR blocks (what both `pf` tables and the
 /// Windows firewall accept).
 ///
-/// The engine itself is never blocked: it reaches NextDNS, and the
-/// fallback and reference points use Cloudflare and Google.
+/// The engine itself is never blocked: it reaches Cloudflare and Google.
 const List<String> kPublicResolverAddresses = [
   // Cloudflare (1.1.1.1, security, family).
   '1.1.1.1', '1.0.0.1', '1.1.1.2', '1.0.0.2', '1.1.1.3', '1.0.0.3',

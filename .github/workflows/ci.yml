@@ -1,0 +1,55 @@
+# Format, analysis and every unit test (tool/check.dart) on the three
+# systems: some tests only run on Windows or macOS. Touches nothing on the
+# system: fakes, temporary folders, 127.0.0.1 high ports.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main, 'feat/**', 'claude/**', 'fix/**', 'ci/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # The same everywhere, and for the final build.
+  FLUTTER_VERSION: '3.50.4'
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@1508160852fb97248640997f7cfb38da241df0ba # v2.9.1
+        if: runner.os != 'Windows'
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      # flutter-action needs `unzip`, missing from the Windows image.
+      - name: Flutter (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          git clone --quiet --depth 1 --branch $env:FLUTTER_VERSION https://github.com/flutter/flutter.git C:\flutter
+          Add-Content $env:GITHUB_PATH 'C:\flutter\bin'
+          Add-Content $env:GITHUB_PATH 'C:\flutter\bin\cache\dart-sdk\bin'
+          C:\flutter\bin\flutter.bat --version
+
+      - name: Dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Format, analysis, tests
+        run: dart run tool/check.dart

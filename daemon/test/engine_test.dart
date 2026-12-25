@@ -442,240 +442,103 @@ void main() {
     );
   });
 
-  group('NextDNS setup and reconciliation', () {
+  group('filtering', () {
     setUp(() async {
       h = await EngineHarness.create();
       await h.engine.createBlock(youtube());
     });
 
-    test('before setup the local DNS filters active blocks itself', () {
-      h.engine.refresh();
-
-      expect(h.engine.mode, EngineMode.notConfigured);
-      expect(h.dns.filter, {'googlevideo.com', 'youtube.com'});
-    });
-
-    test('a refused key is reported and not stored', () async {
-      expect(
-        () => h.engine.setup('bad-key'),
-        throwsCodes([ErrorCodes.setupInvalidApiKey]),
-      );
-      expect(h.secrets.apiKey, isNull);
-    });
-
-    test('an unreachable API during setup is a 503', () async {
-      h.gateway.failure = NextDnsNetworkError('down');
-
-      expect(
-        () => h.setUpNextDns(),
-        throwsA(isA<EngineUnavailableException>()),
-      );
-    });
-
     test(
-      'setup stores the key, creates the profile and lets NextDNS decide',
+      'a schedule transition changes the filter and clears the cache',
       () async {
-        await h.setUpNextDns();
+        await h.engine.updateBlock(
+          'yt',
+          UpdateBlockRequest(
+            schedule: WeeklySchedule({
+              Weekday.monday: [TimeRange.parse('10:00', '11:00')],
+            }),
+          ),
+        );
+        expect(h.dns.filter, {'googlevideo.com', 'youtube.com'});
+        final clears = h.dns.cacheClears;
 
-        expect(h.secrets.apiKey, 'good-key');
-        expect(h.gateway.syncs.single, {
-          'googlevideo.com': true,
-          'youtube.com': true,
-        });
-        expect(h.engine.state.nextDnsProfileId, 'prof1');
-        expect(StateStore(h.paths).load().nextDnsProfileId, 'prof1');
-        expect(h.dns.profileId, 'prof1');
-        expect(h.engine.mode, EngineMode.normal);
+        h.advance(const Duration(hours: 1));
+        h.engine
+          ..refresh()
+          ..refresh();
+
         expect(h.dns.filter, isNull);
+        expect(h.dns.cacheClears, clears + 1);
       },
     );
 
-    test('a schedule transition clears the cache and reconciles', () async {
-      await h.engine.updateBlock(
-        'yt',
-        UpdateBlockRequest(
-          schedule: WeeklySchedule({
-            Weekday.monday: [TimeRange.parse('10:00', '11:00')],
-          }),
-        ),
-      );
-      await h.setUpNextDns();
-      final clears = h.dns.cacheClears;
-
-      h.advance(const Duration(hours: 1));
-      h.engine.refresh();
-      await h.engine.reconcile();
-
-      expect(h.dns.cacheClears, clears + 1);
-      expect(h.gateway.syncs.last, {
-        'googlevideo.com': false,
-        'youtube.com': false,
-      });
-    });
-
     test(
-      '10 min of refused access: locked active blocks filtered locally',
+      'every active block is filtered, locked or not (decision 024)',
       () async {
-        // Final-build limits: the lock must outlast the 10 minutes.
-        await h.dispose();
-        h = await EngineHarness.create(limits: LockLimits.release);
-        await h.engine.createBlock(youtube());
         await h.engine.createBlock(
           CreateBlockRequest(id: 'news', name: 'Actu', domains: const ['a.fr']),
         );
-        await h.engine.lockBlock('yt', lockFor(const Duration(hours: 1)));
-        await h.setUpNextDns();
-        h.gateway.failure = NextDnsAccessDenied('revoked');
-
-        await h.engine.reconcile();
         expect(h.engine.mode, EngineMode.normal);
-        h.advance(const Duration(minutes: 10));
-        await h.engine.reconcile();
+        const all = {'a.fr', 'googlevideo.com', 'youtube.com'};
+        expect(h.dns.filter, all, reason: 'nothing is locked');
 
-        expect(h.engine.mode, EngineMode.apiAccessLost);
+        await h.engine.lockBlock('yt', lockFor(const Duration(minutes: 5)));
+        expect(h.dns.filter, all);
+
+        // An inactive block is not filtered.
+        await h.engine.updateBlock('news', UpdateBlockRequest(enabled: false));
         expect(h.dns.filter, {'googlevideo.com', 'youtube.com'});
-        expect(h.engine.status().lastSyncError, contains('refuse'));
 
-        h.gateway.failure = null;
-        await h.engine.reconcile();
-        expect(h.engine.mode, EngineMode.normal);
-        // Still filtered in the normal mode: a locked block never depends
-        // on the profile alone (decision 015, F2).
+        // The end of a lock leaves its block active, hence filtered.
+        h.advance(const Duration(minutes: 6));
+        h.engine.refresh();
+        expect(h.engine.state.blockById('yt')!.isLocked, isFalse);
         expect(h.dns.filter, {'googlevideo.com', 'youtube.com'});
       },
     );
-
-    test('another API key is refused while a block is locked, unless the '
-        'current one is refused (decision 015, F17)', () async {
-      await h.dispose();
-      h = await EngineHarness.create(limits: LockLimits.release);
-      await h.engine.createBlock(youtube());
-      await h.setUpNextDns();
-      await h.engine.lockBlock('yt', lockFor(const Duration(hours: 1)));
-
-      await expectLater(
-        h.engine.setup(h.gateway.validKey),
-        throwsCodes([ErrorCodes.setupForbiddenByLock]),
-      );
-
-      h.gateway.failure = NextDnsAccessDenied('revoked');
-      await h.engine.reconcile();
-      h.advance(const Duration(minutes: 10));
-      await h.engine.reconcile();
-      expect(h.engine.mode, EngineMode.apiAccessLost);
-      h.gateway.failure = null;
-
-      await h.engine.setup(h.gateway.validKey);
-      expect(h.engine.mode, EngineMode.normal);
-    });
-
-    test('normal mode: locked active blocks are filtered locally, the '
-        'others are left to NextDNS (decision 015, F2)', () async {
-      await h.engine.createBlock(
-        CreateBlockRequest(id: 'news', name: 'Actu', domains: const ['a.fr']),
-      );
-      await h.setUpNextDns();
-      expect(h.engine.mode, EngineMode.normal);
-      expect(h.dns.filter, isNull, reason: 'nothing is locked');
-
-      await h.engine.lockBlock('yt', lockFor(const Duration(minutes: 5)));
-      expect(h.dns.filter, {'googlevideo.com', 'youtube.com'});
-
-      // The dashboard (or a deleted profile, a revoked key, a blocked API)
-      // changes nothing for the locked block.
-      h.gateway.failure = NextDnsNetworkError('API blocked');
-      await h.engine.reconcile();
-      expect(h.dns.filter, {'googlevideo.com', 'youtube.com'});
-
-      // An inactive locked block is not filtered (its schedule decides).
-      h.advance(const Duration(minutes: 6));
-      h.engine.refresh();
-      expect(h.dns.filter, isNull, reason: 'the 5-minute lock ended');
-    });
   });
 
-  group('fallback mode', () {
-    setUp(() async {
-      h = await EngineHarness.create();
-      await h.engine.createBlock(youtube());
-      await h.setUpNextDns();
-    });
-
-    Future<void> nextDnsDownFor(Duration d) async {
-      h.dns.nextDnsAnswers = false;
-      await h.engine.healthTick();
-      h.advance(d);
-      await h.engine.healthTick();
-    }
-
-    test('is not available while NextDNS answers', () {
-      expect(
-        () => h.engine.startFallback(),
-        throwsCodes([ErrorCodes.fallbackNotAvailable]),
-      );
-    });
-
-    test('needs Internet: no reference point and no API answer', () async {
-      h.gateway.probeResult = false;
-      // The last API answer (setup) is older than 2 min.
-      await nextDnsDownFor(const Duration(minutes: 3));
-
-      expect(h.engine.status().fallbackAvailable, isFalse);
-      expect(h.engine.status().nextDnsReachable, isFalse);
-    });
-
-    test('2 reference points make it available', () async {
-      h
-        ..gateway.probeResult = false
-        ..dns.referencePointsReachable = 2;
-      await nextDnsDownFor(const Duration(seconds: 30));
-
-      expect(h.engine.status().fallbackAvailable, isTrue);
-    });
-
-    test('an API answer alone makes it available (option 3)', () async {
-      await nextDnsDownFor(const Duration(seconds: 30));
-
-      expect(h.engine.status().fallbackAvailable, isTrue);
-    });
-
+  group('DNS servers', () {
     test(
-      'activation filters all active blocks and ends when NextDNS is back',
+      'an outage is reported with its start, blocks stay filtered',
       () async {
-        await nextDnsDownFor(const Duration(seconds: 30));
-
-        final started = await h.engine.startFallback() as ExitChallengeStarted;
-        expect(started.challenge.length, 500);
-        final passed =
-            (await typeChallenge(h, started.challenge.sessionId)).single
-                as ChallengePassedEvent;
-
-        expect(passed.result, ChallengeResult.fallbackActivated);
-        expect(h.engine.mode, EngineMode.fallback);
-        expect(h.dns.fallbackLabel, 'Cloudflare');
-        expect(h.dns.filter, {'googlevideo.com', 'youtube.com'});
-        expect(h.engine.status().fallbackUpstream, 'Cloudflare');
-
-        h.dns.nextDnsAnswers = true;
-        h.advance(const Duration(seconds: 10));
+        h = await EngineHarness.create();
+        await h.engine.createBlock(youtube());
+        h.dns.serversAnswer = false;
+        await h.engine.healthTick();
+        h.advance(const Duration(minutes: 3));
         await h.engine.healthTick();
 
-        expect(h.engine.mode, EngineMode.normal);
-        expect(h.dns.fallbackLabel, isNull);
-        expect(h.dns.filter, isNull);
+        var status = h.engine.status();
+        expect(status.mode, EngineMode.normal);
+        expect(status.dnsReachable, isFalse);
+        expect(status.dnsFailingSince, monday(10));
+        expect(h.dns.filter, {'googlevideo.com', 'youtube.com'});
+
+        h.dns.serversAnswer = true;
+        h.advance(const Duration(seconds: 10));
+        await h.engine.healthTick();
+        status = h.engine.status();
+        expect(status.dnsReachable, isTrue);
+        expect(status.dnsFailingSince, isNull);
       },
     );
 
-    test('ends by itself after its duration', () async {
-      await nextDnsDownFor(const Duration(seconds: 30));
-      final started = await h.engine.startFallback() as ExitChallengeStarted;
-      await typeChallenge(h, started.challenge.sessionId);
+    test('a change of server is shown and sent to the clients', () async {
+      h = await EngineHarness.create();
+      await h.engine.healthTick();
+      await pumpEventQueue();
+      h.events.clear();
+      expect(h.engine.status().dnsServer, 'Cloudflare');
 
-      h.monotonic.advance(EngineTimings.dev.fallbackDuration);
-      h.engine.refresh();
+      h.dns.upstreamLabel = 'Google';
+      await h.engine.healthTick();
+      await pumpEventQueue();
 
-      expect(h.engine.mode, EngineMode.normal);
-      expect(h.dns.fallbackLabel, isNull);
+      expect(
+        h.events.whereType<StateChanged>().last.status.dnsServer,
+        'Google',
+      );
     });
   });
 
@@ -704,47 +567,6 @@ void main() {
       expect(h.system.actions.last, contains('youtube.com'));
     });
 
-    test('refreshes and saves the NextDNS addresses', () async {
-      h = await EngineHarness.create();
-
-      await h.engine.healthTick();
-
-      expect(h.gateway.apiAddresses, ['192.0.2.2']);
-      expect(h.dns.nextDnsAddresses, ['192.0.2.1']);
-      expect(BootstrapStore(h.paths.bootstrap).load(), {
-        'dns.nextdns.io': ['192.0.2.1'],
-        'api.nextdns.io': ['192.0.2.2'],
-      });
-    });
-
-    test(
-      'keeps working NextDNS addresses when the refresh answers a block',
-      () async {
-        h = await EngineHarness.create();
-        await h.engine.healthTick();
-        // `api.nextdns.io` put in a block: NextDNS answers 0.0.0.0 / ::, or
-        // a block page address when the dashboard enables one.
-        h.dns.resolved = {
-          'dns.nextdns.io': ['198.51.100.7'],
-          'api.nextdns.io': ['0.0.0.0', '::'],
-        };
-        h.monotonic.advance(h.timings.bootstrapRefreshInterval);
-        await h.engine.healthTick();
-        h.dns.resolved = {
-          'api.nextdns.io': ['203.0.113.80'],
-        };
-        h.monotonic.advance(h.timings.bootstrapRefreshInterval);
-        await h.engine.healthTick();
-
-        expect(h.gateway.apiAddresses, ['203.0.113.80', '192.0.2.2']);
-        expect(h.dns.nextDnsAddresses, ['198.51.100.7', '192.0.2.1']);
-        expect(BootstrapStore(h.paths.bootstrap).load(), {
-          'dns.nextdns.io': ['198.51.100.7', '192.0.2.1'],
-          'api.nextdns.io': ['203.0.113.80', '192.0.2.2'],
-        });
-      },
-    );
-
     test('saves the trusted time', () async {
       h = await EngineHarness.create();
 
@@ -770,15 +592,12 @@ void main() {
       await h.engine.done;
     });
 
-    test('start enforces, reconciles with a stored key, stop closes', () async {
-      h = await EngineHarness.create(apiKey: 'good-key');
+    test('start enforces, stop closes', () async {
+      h = await EngineHarness.create();
 
       await h.engine.start();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
 
       expect(h.system.actions, isNotEmpty);
-      expect(h.gateway.syncs, isNotEmpty);
-      expect(h.engine.state.nextDnsProfileId, 'prof1');
       await h.engine.stop();
       expect(h.engine.done, completes);
     });
@@ -792,5 +611,54 @@ void main() {
 
     expect(h.events.whereType<StateChanged>(), isNotEmpty);
     expect(h.events.whereType<StateChanged>().last.status.blockCount, 1);
+  });
+
+  group('limits on what a request can add', () {
+    WeeklySchedule ranges(int count) => WeeklySchedule({
+      Weekday.monday: [
+        for (var i = 0; i < count; i++) TimeRange(10 * i, 10 * i + 5),
+      ],
+    });
+
+    test('at most $kMaxRangesPerDay time ranges a day', () async {
+      await h.engine.createBlock(
+        CreateBlockRequest(
+          id: 'a',
+          name: 'A',
+          schedule: ranges(kMaxRangesPerDay),
+        ),
+      );
+      final tooMany = ranges(kMaxRangesPerDay + 1);
+      await expectLater(
+        h.engine.updateBlock('a', UpdateBlockRequest(schedule: tooMany)),
+        throwsCodes([ErrorCodes.tooManyTimeRanges]),
+      );
+      await expectLater(
+        h.engine.createBlock(
+          CreateBlockRequest(id: 'b', name: 'B', schedule: tooMany),
+        ),
+        throwsCodes([ErrorCodes.tooManyTimeRanges]),
+      );
+    });
+
+    test('at most $kMaxBlocks blocks; more in a saved state still '
+        'work', () async {
+      final blocks = [
+        for (var i = 0; i <= kMaxBlocks; i++)
+          Block(
+            id: 'b$i',
+            name: 'B$i',
+            domains: const ['example.com'],
+            enabled: false,
+            schedule: const AlwaysSchedule(),
+          ),
+      ];
+      h.build(EngineState.parse(EngineState(blocks: blocks).encode()));
+      await h.engine.updateBlock('b0', UpdateBlockRequest(name: 'Autre'));
+      await expectLater(
+        h.engine.createBlock(CreateBlockRequest(id: 'z', name: 'Z')),
+        throwsCodes([ErrorCodes.tooManyBlocks]),
+      );
+    });
   });
 }

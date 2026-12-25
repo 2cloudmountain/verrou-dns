@@ -22,13 +22,8 @@ final class DnsProbe {
   /// No answer before the deadline (or the socket refused).
   final bool timedOut;
 
-  /// NXDOMAIN (local filter), or only `0.0.0.0` (NextDNS).
-  bool get blocked =>
-      !timedOut &&
-      (rcode == DnsRcode.nxDomain ||
-          (rcode == DnsRcode.noError &&
-              addresses.isNotEmpty &&
-              addresses.every((a) => a == '0.0.0.0')));
+  /// NXDOMAIN (local filter).
+  bool get blocked => !timedOut && rcode == DnsRcode.nxDomain;
 
   /// At least one real address.
   bool get resolved =>

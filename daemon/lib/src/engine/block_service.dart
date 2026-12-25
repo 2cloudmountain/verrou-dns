@@ -1,8 +1,14 @@
 import 'package:verroudns_core/verroudns_core.dart';
 import 'package:verroudns_core/verroudns_core.dart' as core;
 
-/// Most distinct domains in all blocks: the NextDNS denylist limit.
+/// Most distinct domains in all blocks.
 const int kMaxDistinctDomains = 5000;
+
+/// Most blocks, and most time ranges in one day of a schedule: they are all
+/// evaluated at every tick, on the thread that answers the DNS. Checked on
+/// the requests only: an existing state must always stay readable.
+const int kMaxBlocks = 200;
+const int kMaxRangesPerDay = 48;
 
 /// The block operations of the API, as pure functions on [EngineState].
 ///
@@ -20,8 +26,17 @@ final class BlockService {
   final List<BlockTemplate> templates;
 
   /// [state] with every expired lock removed and every due scheduled start
-  /// applied (decision 020). Returns [state] itself when nothing changes.
-  EngineState settle(EngineState state, EvaluationTime time) {
+  /// applied (decision 020), and a due change of VPN (decision 024). Returns
+  /// [state] itself when nothing changes.
+  ///
+  /// [late]: the trusted time may be late (`TrustedClock.mayBeLate`). Locks
+  /// may still end on it, but a change of VPN waits.
+  EngineState settle(
+    EngineState state,
+    EvaluationTime time, {
+    bool late = false,
+  }) {
+    final vpnTime = late ? null : time.trustedNow;
     final blocks = [
       for (final b in state.blocks)
         _settleOne(b, time.trustedNow, time.bestEffortNow),
@@ -30,8 +45,31 @@ final class BlockService {
       for (var i = 0; i < blocks.length; i++)
         if (!identical(blocks[i], state.blocks[i])) i,
     ].isNotEmpty;
-    return changed ? state.copyWith(blocks: blocks) : state;
+    final settled = changed ? state.copyWith(blocks: blocks) : state;
+    return settleVpnChange(
+      settled,
+      anyLocked: settled.blocks.any((b) => isLockInForce(b, vpnTime)),
+      trustedNow: vpnTime,
+    );
   }
+
+  static bool _anyLocked(EngineState state, EvaluationTime time) =>
+      state.blocks.any((b) => isLockInForce(b, time.trustedNow));
+
+  /// Chooses the VPN to allow (« Mon VPN »); see [requestVpn].
+  EngineState setVpn(EngineState state, String vpnId, EvaluationTime time) {
+    final current = settle(state, time);
+    return requestVpn(
+      current,
+      vpnId,
+      anyLocked: _anyLocked(current, time),
+      trustedNow: time.trustedNow,
+    );
+  }
+
+  /// Drops the waiting change of VPN.
+  EngineState cancelVpn(EngineState state, EvaluationTime time) =>
+      cancelVpnChange(settle(state, time));
 
   static Block _settleOne(Block block, DateTime? trustedNow, DateTime now) {
     final started = applyScheduledStarts(block, now);
@@ -52,6 +90,13 @@ final class BlockService {
     EvaluationTime time,
   ) {
     final current = settle(state, time);
+    if (current.blocks.length >= kMaxBlocks) {
+      throw RuleViolationException.single(
+        ErrorCodes.tooManyBlocks,
+        'Trop de blocs : $kMaxBlocks au plus.',
+      );
+    }
+    _checkRanges(request.schedule);
     final templateId = request.templateId;
     final template = templateId == null ? null : templateById(templateId);
     if (templateId != null && template == null) {
@@ -97,6 +142,7 @@ final class BlockService {
         'Aucune modification demandée.',
       );
     }
+    _checkRanges(request.schedule);
     final current = settle(state, time);
     final old = _require(current, id);
     final added = request.addDomains.map(Domains.normalize).toSet();
@@ -272,15 +318,20 @@ final class BlockService {
       _requireLock(_require(settle(state, time), id));
 
   /// Records a password try on the lock of block [id] ([success] or not).
+  ///
+  /// Here, in [liftLock] and in [startCountdown], [policy] is the one of the
+  /// lock whose exit was asked: checking a password is slow, and a lock set
+  /// meanwhile must stay.
   (EngineState, Lock) recordPasswordTry(
     EngineState state,
     String id,
     EvaluationTime time, {
     required bool success,
+    required ExitPolicy policy,
   }) {
     final current = settle(state, time);
     final block = _require(current, id);
-    final old = _requireLock(block);
+    final old = _requireLock(block, policy);
     final lock = success
         ? recordPasswordSuccess(old)
         : recordPasswordFailure(old, time.trustedNow);
@@ -289,10 +340,15 @@ final class BlockService {
 
   /// Lifts the lock of block [id] after the last exit step (a password-only
   /// policy, see `LiftStep`).
-  EngineState liftLock(EngineState state, String id, EvaluationTime time) {
+  EngineState liftLock(
+    EngineState state,
+    String id,
+    EvaluationTime time, {
+    required ExitPolicy policy,
+  }) {
     final current = settle(state, time);
     final block = _require(current, id);
-    _requireLock(block);
+    _requireLock(block, policy);
     return _replace(current, block.withLock(null));
   }
 
@@ -306,7 +362,7 @@ final class BlockService {
     if (lock.exitPolicy.countdown != null && trustedNow == null) {
       throw RuleViolationException.single(
         ErrorCodes.exitRequiresTrustedTime,
-        'Heure fiable indisponible (NextDNS injoignable ?) : le compte à '
+        'Heure fiable indisponible (Internet coupé ?) : le compte à '
         'rebours de sortie ne peut pas démarrer pour l’instant.',
       );
     }
@@ -333,11 +389,15 @@ final class BlockService {
   (EngineState, Lock) startCountdown(
     EngineState state,
     String id,
-    EvaluationTime time,
-  ) {
+    EvaluationTime time, {
+    required ExitPolicy policy,
+  }) {
     final current = settle(state, time);
     final block = _require(current, id);
-    final lock = core.startCountdown(_requireLock(block), time.trustedNow);
+    final lock = core.startCountdown(
+      _requireLock(block, policy),
+      time.trustedNow,
+    );
     return (_replace(current, block.withLock(lock)), lock);
   }
 
@@ -383,12 +443,20 @@ final class BlockService {
     return block;
   }
 
-  static Lock _requireLock(Block block) {
+  /// The lock of [block]; with [policy], only the lock that has it (the salt
+  /// of a password makes it unique).
+  static Lock _requireLock(Block block, [ExitPolicy? policy]) {
     final lock = block.lock;
     if (lock == null) {
       throw RuleViolationException.single(
         ErrorCodes.blockNotLocked,
         'Le bloc « ${block.id} » n’est pas verrouillé.',
+      );
+    }
+    if (policy != null && lock.exitPolicy != policy) {
+      throw RuleViolationException.single(
+        ErrorCodes.exitLockChanged,
+        'Le verrou a changé pendant la sortie de secours : recommencez.',
       );
     }
     return lock;
@@ -401,13 +469,22 @@ final class BlockService {
     ],
   );
 
+  static void _checkRanges(Schedule? schedule) {
+    if (schedule is! WeeklySchedule) return;
+    if (schedule.days.values.any((r) => r.length > kMaxRangesPerDay)) {
+      throw RuleViolationException.single(
+        ErrorCodes.tooManyTimeRanges,
+        'Trop de plages horaires : $kMaxRangesPerDay par jour au plus.',
+      );
+    }
+  }
+
   static void _checkDomainCount(EngineState state) {
     final count = {for (final b in state.blocks) ...b.domains}.length;
     if (count > kMaxDistinctDomains) {
       throw RuleViolationException.single(
         ErrorCodes.tooManyDomains,
-        'Trop de domaines : $count au total, NextDNS en accepte au plus '
-        '$kMaxDistinctDomains.',
+        'Trop de domaines : $count au total, $kMaxDistinctDomains au plus.',
       );
     }
   }

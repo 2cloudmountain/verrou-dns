@@ -13,6 +13,8 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     let windowFrame = self.frame
     self.contentViewController = flutterViewController
     self.setFrame(windowFrame, display: true)
+    // Every dialog fits in it.
+    self.contentMinSize = NSSize(width: 640, height: 480)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
 

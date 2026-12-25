@@ -55,6 +55,7 @@ abstract final class ErrorCodes {
   static const invalidTimeRange = 'INVALID_TIME_RANGE';
   static const invalidExitPolicy = 'INVALID_EXIT_POLICY';
   static const duplicateBlockId = 'DUPLICATE_BLOCK_ID';
+  static const invalidVpn = 'INVALID_VPN';
 
   // Hardening rules while a lock is active.
   static const lockForbidsRemoval = 'LOCK_FORBIDS_REMOVAL';
@@ -102,19 +103,20 @@ abstract final class ErrorCodes {
   static const exitPasswordRequired = 'EXIT_PASSWORD_REQUIRED';
   static const exitPasswordWrong = 'EXIT_PASSWORD_WRONG';
   static const exitPasswordRetryLater = 'EXIT_PASSWORD_RETRY_LATER';
+  static const exitLockChanged = 'EXIT_LOCK_CHANGED';
 
   // Engine.
   static const blockNotFound = 'BLOCK_NOT_FOUND';
   static const blockNotLocked = 'BLOCK_NOT_LOCKED';
   static const templateNotFound = 'TEMPLATE_NOT_FOUND';
   static const tooManyDomains = 'TOO_MANY_DOMAINS';
+  static const tooManyBlocks = 'TOO_MANY_BLOCKS';
+  static const tooManyTimeRanges = 'TOO_MANY_TIME_RANGES';
   static const emptyUpdate = 'EMPTY_UPDATE';
-  static const fallbackNotAvailable = 'FALLBACK_NOT_AVAILABLE';
   static const challengeNotFound = 'CHALLENGE_NOT_FOUND';
-  static const setupInvalidApiKey = 'SETUP_INVALID_API_KEY';
-  static const setupForbiddenByLock = 'SETUP_FORBIDDEN_BY_LOCK';
-  static const nextDnsUnreachable = 'NEXTDNS_UNREACHABLE';
+  static const featureRemoved = 'FEATURE_REMOVED';
   static const stateUnreadable = 'STATE_UNREADABLE';
+  static const vpnNothingPending = 'VPN_NOTHING_PENDING';
 
   // Uninstallation.
   static const uninstallForbiddenByLock = 'UNINSTALL_FORBIDDEN_BY_LOCK';

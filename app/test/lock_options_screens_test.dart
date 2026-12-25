@@ -2,6 +2,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:verroudns_app/src/state/notifications.dart';
 import 'package:verroudns_app/src/ui/block_editor_page.dart';
+import 'package:verroudns_app/src/ui/format.dart';
+import 'package:verroudns_app/src/ui/lock_dialogs.dart';
 import 'package:verroudns_core/verroudns_core.dart';
 
 import 'support/fakes.dart';
@@ -115,6 +117,95 @@ void main() {
       expect(startLater.value, isTrue);
       expect(startLater.onChanged, isNull);
       expect(find.widgetWithText(FilledButton, 'Programmer'), findsOne);
+    });
+  });
+
+  group('lock dialog, terms', () {
+    final button = find.widgetWithText(FilledButton, 'Verrouiller');
+    final understood = find.text('J’ai compris');
+
+    testWidgets('the end follows the time while the dialog is open', (
+      tester,
+    ) async {
+      var now = engineNow;
+      await pumpPage(
+        tester,
+        LockDialog(blockName: 'x', now: () => now, hasTrustedTime: true),
+        api: api,
+        events: events,
+      );
+      const length = kVerrouDev ? Duration(minutes: 5) : Duration(hours: 1);
+      now = engineNow.add(const Duration(minutes: 30));
+      await tester.pump(const Duration(seconds: 1));
+      expect(
+        find.text('Fin du verrou : ${formatDateTime(now.add(length))}.'),
+        findsOne,
+      );
+    });
+
+    testWidgets('« J’ai compris » is asked again when the terms change', (
+      tester,
+    ) async {
+      await pumpPage(
+        tester,
+        LockDialog(blockName: 'x', now: () => engineNow, hasTrustedTime: true),
+        api: api,
+        events: events,
+      );
+      await tapVisible(tester, understood);
+      await tester.pump();
+      expect(tester.widget<FilledButton>(button).onPressed, isNotNull);
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Minutes').first,
+        '7',
+      );
+      await tester.pump();
+      expect(tester.widget<FilledButton>(button).onPressed, isNull);
+      await tapVisible(tester, understood);
+      await tester.pump();
+      expect(tester.widget<FilledButton>(button).onPressed, isNotNull);
+    });
+
+    testWidgets('pushing back the end of a lock without exit says so', (
+      tester,
+    ) async {
+      final block = testBlock(
+        lock: lockUntil(
+          engineNow.add(const Duration(hours: 1)),
+          exitPolicy: ExitPolicy.none(),
+        ),
+      );
+      await open(tester, view(block));
+      await tapVisible(tester, find.text('Repousser la fin…'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('rien ne lèvera ce verrou'), findsOne);
+    });
+
+    testWidgets('the dialogs fit in the smallest window, text x2', (
+      tester,
+    ) async {
+      await open(tester, view(testBlock(schedule: mornings)));
+      tester.view.physicalSize = const Size(640, 480);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpAndSettle();
+      final context = tester.element(find.byType(BlockEditorPage));
+      for (final show in <void Function()>[
+        () => showFreezeDialog(context, current: Duration.zero, inForce: true),
+        () => showExtendLockDialog(
+          context,
+          currentEnd: engineNow,
+          allowsExit: false,
+        ),
+        () => showExitPasswordDialog(context),
+      ]) {
+        show();
+        await tester.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsOne);
+        expect(tester.takeException(), isNull);
+        Navigator.of(context).pop();
+        await tester.pumpAndSettle();
+      }
     });
   });
 
@@ -318,6 +409,27 @@ void main() {
       await tester.tap(find.widgetWithText(TextButton, 'OK'));
       await tester.pump();
       expect(find.textContaining('le verrou entre en vigueur'), findsNothing);
+    });
+
+    testWidgets('the time left goes down', (tester) async {
+      var elapsed = Duration.zero;
+      api.currentBlocks = [
+        view(
+          testBlock(),
+          upcoming: [
+            UpcomingTransition(
+              TransitionKind.lockEngages,
+              engineNow.add(const Duration(minutes: 15)),
+            ),
+          ],
+        ),
+      ];
+      await pumpApp(tester, api: api, events: events, monotonic: () => elapsed);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('dans 15 min'), findsOne);
+      elapsed = const Duration(minutes: 13);
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.textContaining('dans 2 min'), findsOne);
     });
 
     testWidgets('the settings choose the lead and the kinds', (tester) async {

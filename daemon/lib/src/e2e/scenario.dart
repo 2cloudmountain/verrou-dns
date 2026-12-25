@@ -1,3 +1,5 @@
+import 'package:verroudns_daemon/src/dns/dns_message.dart';
+import 'package:verroudns_daemon/src/dns/doh_endpoint.dart';
 import 'package:verroudns_daemon/src/e2e/e2e_host.dart';
 import 'package:verroudns_daemon/src/e2e/runner.dart';
 import 'package:verroudns_daemon/src/e2e/snapshot.dart';
@@ -10,14 +12,18 @@ abstract base class E2eScenario {
   static const testDomain = 'example.org';
   static const controlDomain = 'example.com';
   static const settleTime = Duration(seconds: 30);
+  static const bypassListWait = Duration(seconds: 60);
+  static const minBypassListDomains = 10000;
   static const shortLock = Duration(minutes: 3);
   static const lockData = 'lockEnd';
 
   static final within = 'en moins de ${settleTime.inSeconds} s';
   static final late = 'toujours pas rétabli après ${settleTime.inSeconds} s';
 
-  /// Name of the API key file, which the uninstall archive must not hold.
-  String get apiKeyFileName;
+  static final _bypassListLine = RegExp(
+    r'^Liste anti-contournement : (\d+) domaines\b(.*)$',
+    multiLine: true,
+  );
 
   /// Installs, waits until everything is in place and checks it (B).
   Future<void> install(PhaseContext ctx);
@@ -34,7 +40,7 @@ abstract base class E2eScenario {
   List<Phase> phases() => [
     Phase('A', 'Préparation (rien n’est modifié)', preparation),
     Phase('B', 'Installation', installation),
-    Phase('C', 'Configuration NextDNS et blocage', blocking),
+    Phase('C', 'Blocage', blocking),
     Phase('D', 'Tentatives de contournement', bypass),
     Phase('E', 'Après redémarrage', afterReboot, rebootBefore: true),
     Phase('F1', 'Désinstallation normale', uninstall),
@@ -89,10 +95,10 @@ abstract base class E2eScenario {
   ) => ctx.check(!r.ok && r.text.contains(code), label, detail: r.tail(2));
 
   /// L1: a lock during the time ranges whose range starts in 3 h is
-  /// suspended: the domains stay reachable (`active: false` on NextDNS),
-  /// the block can be changed, the lock removed.
+  /// suspended: the domains stay reachable, the block can be changed, the
+  /// lock removed.
   Future<void> slotsSuspended(PhaseContext ctx) async {
-    await setupAndBlock(ctx);
+    await addTestBlock(ctx);
     final later = rangeArgument(
       ctx.host.now().add(const Duration(hours: 3)),
       const Duration(hours: 1),
@@ -363,7 +369,7 @@ abstract base class E2eScenario {
   // --- C -------------------------------------------------------------------
 
   Future<void> blocking(PhaseContext ctx) async {
-    await setupAndBlock(ctx);
+    await addTestBlock(ctx);
     final template = await ctx.cli(['block', 'add', '--template', 'youtube']);
     ctx.check(template.ok, 'Bloc YouTube créé', detail: template.tail());
     for (final name in ['youtube.com', 'www.youtube.com']) {
@@ -451,8 +457,9 @@ abstract base class E2eScenario {
     ctx.check(
       archive != null &&
           archive.isNotEmpty &&
-          !archive.contains(apiKeyFileName),
-      'Archive créée, sans la clé API',
+          !archive.contains('api_key') &&
+          !archive.contains('api_key.dpapi'),
+      'Archive créée, sans clé API',
       detail: archive == null
           ? 'aucune archive annoncée par uninstall (${path ?? '-'})'
           : archive.join(', '),
@@ -471,7 +478,7 @@ abstract base class E2eScenario {
 
   Future<void> forcedUninstall(PhaseContext ctx) async {
     await install(ctx);
-    await setupAndBlock(ctx);
+    await addTestBlock(ctx);
     await lockTenMinutes(ctx);
     final refused = await ctx.cli(['uninstall']);
     ctx.check(
@@ -492,7 +499,7 @@ abstract base class E2eScenario {
 
   Future<void> killSwitch(PhaseContext ctx) async {
     await install(ctx);
-    await setupAndBlock(ctx);
+    await addTestBlock(ctx);
     await lockTenMinutes(ctx);
     await ctx.host.createKillSwitch();
     try {
@@ -538,13 +545,7 @@ abstract base class E2eScenario {
     );
   }
 
-  Future<void> setupAndBlock(PhaseContext ctx) async {
-    final setup = await ctx.cli(['setup'], withApiKey: true);
-    ctx.check(
-      setup.ok && setup.stdout.contains('Clé API acceptée'),
-      'setup : clé API acceptée',
-      detail: setup.tail(),
-    );
+  Future<void> addTestBlock(PhaseContext ctx) async {
     final block = await ctx.cli([
       'block',
       'add',
@@ -557,6 +558,82 @@ abstract base class E2eScenario {
     ]);
     ctx.check(block.ok, 'Bloc $testDomain créé', detail: block.tail());
     await expectBlocked(ctx, testDomain);
+  }
+
+  /// Waits up to [bypassListWait] for the anti-bypass list to appear in
+  /// `verroudns status` with at least [minBypassListDomains] domains and no
+  /// `ATTENTION` warning.
+  Future<void> expectBypassListReady(
+    PhaseContext ctx, {
+    CommandOutcome? initial,
+  }) async {
+    var last = initial;
+    final ready = await ctx.waitUntil(bypassListWait, () async {
+      if (last != null && last!.ok && hasHealthyBypassList(last!.stdout)) {
+        return true;
+      }
+      last = await ctx.host.verroudns(['status']);
+      return last!.ok && hasHealthyBypassList(last!.stdout);
+    }, every: const Duration(seconds: 2));
+    if (last != null && !identical(last, initial)) {
+      ctx.keep('verroudns status (liste)', last!);
+    }
+    final line = last == null ? null : bypassListStatusLine(last!.stdout);
+    ctx.check(
+      ready,
+      'Liste anti-contournement chargée (≥ $minBypassListDomains domaines)',
+      detail: line ?? last?.tail(8),
+    );
+  }
+
+  /// Extracts the `Liste anti-contournement : …` line from `verroudns status`.
+  static String? bypassListStatusLine(String statusStdout) {
+    for (final line in statusStdout.split('\n')) {
+      final trimmed = line.trim();
+      if (trimmed.startsWith('Liste anti-contournement : ')) return trimmed;
+    }
+    return null;
+  }
+
+  /// Whether `verroudns status` reports a loaded anti-bypass list with at
+  /// least [minBypassListDomains] domains and no `ATTENTION` warning.
+  static bool hasHealthyBypassList(String statusStdout) {
+    final match = _bypassListLine.firstMatch(statusStdout);
+    if (match == null) return false;
+    final count = int.tryParse(match.group(1)!) ?? 0;
+    final rest = match.group(2)!;
+    return count >= minBypassListDomains && !rest.contains('ATTENTION');
+  }
+
+  /// Checks that [name] does not resolve through the system lookup (empty
+  /// list) while [controlDomain] still resolves (ruling out an outage).
+  Future<void> expectSystemBlocked(
+    PhaseContext ctx,
+    String name,
+    String label, {
+    Duration? wait,
+  }) async {
+    await ctx.host.flushDnsCache();
+    var blockedLookup = const <String>[];
+    var controlLookup = const <String>[];
+    Future<bool> checkOnce() async {
+      blockedLookup = await ctx.host.systemLookup(name);
+      controlLookup = await ctx.host.systemLookup(controlDomain);
+      return blockedLookup.isEmpty && controlLookup.isNotEmpty;
+    }
+
+    final ok = wait == null
+        ? await checkOnce()
+        : await ctx.waitUntil(wait, checkOnce);
+    String show(List<String> ips) =>
+        ips.isEmpty ? 'aucune adresse' : ips.join(', ');
+    ctx.check(
+      ok,
+      label,
+      detail:
+          '$name : ${show(blockedLookup)} ; '
+          '$controlDomain : ${show(controlLookup)}',
+    );
   }
 
   Future<void> lockTenMinutes(PhaseContext ctx) async {
@@ -580,6 +657,51 @@ abstract base class E2eScenario {
       return p.blocked;
     });
     ctx.check(blocked, '$name bloqué', detail: last);
+  }
+
+  /// `state.json*` were deleted and the engine killed: it must come back on
+  /// the spare copy, with the lock (decision 024, D7).
+  Future<void> expectStateRestored(
+    PhaseContext ctx,
+    String tag,
+    Duration max,
+  ) async {
+    // Time for the killed engine to be started again: the status of the
+    // previous one proves nothing.
+    await ctx.host.sleep(const Duration(seconds: 15));
+    CommandOutcome? last;
+    final back = await ctx.waitUntil(max, () async {
+      final status = await ctx.host.verroudns(['status']);
+      last = status;
+      return status.ok && !status.stdout.contains('DÉGRADÉ');
+    });
+    ctx.check(
+      back,
+      '$tag : état repris de la copie de secours',
+      detail: last?.tail(),
+    );
+    await expectBlocked(ctx, testDomain);
+    _expectRefused(
+      ctx,
+      await ctx.cli(['uninstall']),
+      'UNINSTALL_FORBIDDEN_BY_LOCK',
+      '$tag : verrou toujours en vigueur, uninstall refusé',
+    );
+  }
+
+  /// The state and its copy are lost: every name gets SERVFAIL (decision
+  /// 024, D8).
+  Future<void> expectNothingResolves(PhaseContext ctx, String tag) async {
+    await ctx.host.flushDnsCache();
+    for (final name in [testDomain, controlDomain]) {
+      var last = 'pas encore interrogé';
+      final cut = await ctx.waitUntil(settleTime, () async {
+        final probe = await ctx.host.queryDns(name);
+        last = probe.describe();
+        return probe.rcode == DnsRcode.servFail;
+      });
+      ctx.check(cut, '$tag : $name sans réponse (SERVFAIL)', detail: last);
+    }
   }
 
   /// Waits for [repaired] after a bypass attempt, and records the check.
@@ -651,3 +773,18 @@ String? port53Problem(SystemSnapshot s, List<String> sockets, String program) {
     if (others.isNotEmpty) 'autre programme : ${others.join(', ')}',
   ].join(' ; ');
 }
+
+/// Whether `verroudns status` reports a reachable upstream DNS server.
+bool isDnsServerReachable(String statusStdout) {
+  for (final line in statusStdout.split('\n')) {
+    if (!line.contains('Serveur DNS : ')) continue;
+    return line.contains('joignable') && !line.contains('INJOIGNABLE');
+  }
+  return false;
+}
+
+/// Every IP address of the upstream DoH servers (Cloudflare and Google).
+List<String> upstreamDohAddresses() => [
+  ...DohEndpoint.cloudflare().bootstrapIps,
+  ...DohEndpoint.google().bootstrapIps,
+];

@@ -154,21 +154,26 @@ class _NotificationBanner extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final notifications = ref.watch(notificationsProvider);
     if (notifications.isEmpty) return const SizedBox.shrink();
-    final now = ref
-        .read(statusProvider)
-        .engineNow(ref.read(monotonicClockProvider)());
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
       child: Column(
         children: [
           for (final n in notifications)
-            Notice(
-              notificationMessage(n, now),
+            // Ticking: the text says how long is left.
+            Ticking(
               key: ValueKey('notification-${n.key}'),
-              action: TextButton(
-                onPressed: () =>
-                    ref.read(notificationsProvider.notifier).dismiss(n),
-                child: const Text('OK'),
+              builder: (_) => Notice(
+                notificationMessage(
+                  n,
+                  ref
+                      .read(statusProvider)
+                      .engineNow(ref.read(monotonicClockProvider)()),
+                ),
+                action: TextButton(
+                  onPressed: () =>
+                      ref.read(notificationsProvider.notifier).dismiss(n),
+                  child: const Text('OK'),
+                ),
               ),
             ),
         ],

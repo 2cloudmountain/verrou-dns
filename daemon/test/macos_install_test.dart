@@ -5,6 +5,8 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:test/test.dart';
+import 'package:verroudns_daemon/src/bypass/bypass_list_source.dart';
+import 'package:verroudns_daemon/src/bypass/bypass_list_store.dart';
 import 'package:verroudns_daemon/src/storage/state_store.dart';
 import 'package:verroudns_daemon/src/system/command_runner.dart';
 import 'package:verroudns_daemon/src/system/install_refused.dart';
@@ -56,6 +58,7 @@ void main() {
     List<String> leftovers = const [],
     StringBuffer? out,
     File? killSwitch,
+    Exception? listError,
   }) => MacInstaller(
     layout: layout,
     environment: MacInstallEnvironment(
@@ -63,8 +66,12 @@ void main() {
       sourceExecutable: source,
       port53Occupant: () async => occupant,
       nextDnsLeftovers: () async => leftovers,
-      resolveNextDns: (hosts) async => {
-        for (final h in hosts) h: ['45.90.28.0'],
+      downloadBypassList: () async {
+        if (listError case final error?) throw error;
+        return BypassList(
+          domains: {for (var i = 0; i < 10000; i++) 'd$i.example.com'},
+          updatedAt: DateTime.utc(2026, 12, 22),
+        );
       },
     ),
     launchd: LaunchdControl(mac),
@@ -76,6 +83,30 @@ void main() {
   );
 
   group('install', () {
+    test('is refused without the anti-bypass list, nothing changed '
+        '(decision 024, D12)', () async {
+      await expectLater(
+        installer(listError: BypassListDownloadException('hôte injoignable'))
+            .install(),
+        throwsA(
+          isA<InstallRefused>().having(
+            (e) => e.reasons.single,
+            'reason',
+            contains('hôte injoignable'),
+          ),
+        ),
+      );
+      expect(Directory(layout.dataDir).existsSync(), isFalse);
+      expect(File(layout.installedExecutable).existsSync(), isFalse);
+    });
+
+    test('replaces a command link that leads nowhere', () async {
+      final link = Link(layout.commandLink)
+        ..createSync('${root.path}/nowhere', recursive: true);
+      await installer().install();
+      expect(link.targetSync(), layout.installedExecutable);
+    });
+
     test('refuses with every reason and changes nothing', () async {
       final ks = File('${root.path}/killswitch')..writeAsStringSync('');
       final refused = installer(
@@ -116,8 +147,11 @@ void main() {
 
     test('installs files, backup and both jobs', () async {
       final out = StringBuffer();
+      // Left by an older installation.
+      Directory(layout.stateCopyDir).createSync(recursive: true);
       await installer(out: out).install();
 
+      expect(Directory(layout.stateCopyDir).existsSync(), isFalse);
       final paths = layout.dataPaths;
       expect(File(layout.installedExecutable).readAsStringSync(), 'binaire');
       expect(File(layout.spareExecutable).readAsStringSync(), 'binaire');
@@ -126,7 +160,10 @@ void main() {
       // The first state comes from install (decision 015, F3).
       expect(paths.state.existsSync(), isTrue);
       expect(StateStore(paths).load().blocks, isEmpty);
-      expect(paths.bootstrap.readAsStringSync(), contains('45.90.28.0'));
+      expect(
+        BypassListStore(paths.bypassList).load()!.domains,
+        hasLength(10000),
+      );
       expect(adapter.readBackup().services['Wi-Fi'], ['192.168.1.1']);
       for (final job in LaunchdJob.values) {
         expect(
@@ -198,7 +235,7 @@ void main() {
       await installer().install();
       mac.store[FakeMac.key('VPN')] = ['162.252.172.57'];
       await adapter.enforce();
-      layout.dataPaths.apiKey.writeAsStringSync('clé-secrète');
+      File('${layout.dataDir}/api_key').writeAsStringSync('clé-secrète');
       detached = [];
       logs = [];
     });
@@ -215,8 +252,10 @@ void main() {
     test(
       'restores the system, removes the jobs, archives without the key',
       () async {
+        Directory(layout.stateCopyDir).createSync(recursive: true);
         await uninstaller().call(logs.add);
 
+        expect(Directory(layout.stateCopyDir).existsSync(), isFalse);
         expect(mac.services['Wi-Fi'], ['192.168.1.1']);
         expect(mac.store[FakeMac.key('VPN')], ['162.252.172.57']);
         expect(mac.anchorRules, isEmpty);

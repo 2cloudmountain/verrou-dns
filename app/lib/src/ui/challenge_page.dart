@@ -199,75 +199,96 @@ class _ChallengePageState extends ConsumerState<ChallengePage> {
         onSubmit: _onSubmit,
       ),
     );
-    return Scaffold(
-      appBar: AppBar(title: Text(widget.title)),
-      body: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(widget.explanation, style: theme.textTheme.titleMedium),
-            const SizedBox(height: 4),
-            Text(
-              'Recopiez les ${_challenge.length} caractères de l’image, en '
-              'respectant les majuscules (les espaces entre les groupes '
-              'sont ajoutés tout seuls). Le collage est interdit. Un collage, '
-              'une frappe trop rapide ou un texte faux génèrent un nouveau '
-              'texte.',
-            ),
-            const SizedBox(height: 12),
-            if (_message case final message?)
-              Notice(message, kind: _messageKind),
-            Expanded(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  if (constraints.maxWidth >= 1000) {
-                    return Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+    return PopScope(
+      canPop: _typed.isEmpty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) unawaited(_confirmLeave());
+      },
+      child: Scaffold(
+        appBar: AppBar(title: Text(widget.title)),
+        body: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(widget.explanation, style: theme.textTheme.titleMedium),
+              const SizedBox(height: 4),
+              Text(
+                'Recopiez les ${_challenge.length} caractères de l’image, en '
+                'respectant les majuscules (les espaces entre les groupes '
+                'sont ajoutés tout seuls). Le collage est interdit. Un '
+                'collage, une frappe trop rapide ou un texte faux génèrent '
+                'un nouveau texte.',
+              ),
+              const SizedBox(height: 12),
+              if (_message case final message?)
+                Notice(message, kind: _messageKind),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    if (constraints.maxWidth >= 1000) {
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(child: imagePane),
+                          const SizedBox(width: 16),
+                          Expanded(child: inputPane),
+                        ],
+                      );
+                    }
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Expanded(child: imagePane),
-                        const SizedBox(width: 16),
-                        Expanded(child: inputPane),
+                        Expanded(flex: 3, child: imagePane),
+                        const SizedBox(height: 12),
+                        Expanded(
+                          flex: 2,
+                          child: Align(
+                            alignment: Alignment.topCenter,
+                            child: inputPane,
+                          ),
+                        ),
                       ],
                     );
-                  }
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Expanded(flex: 3, child: imagePane),
-                      const SizedBox(height: 12),
-                      Expanded(
-                        flex: 2,
-                        child: Align(
-                          alignment: Alignment.topCenter,
-                          child: inputPane,
-                        ),
-                      ),
-                    ],
-                  );
-                },
+                  },
+                ),
               ),
-            ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                FilledButton(
-                  onPressed: _connected && _typed.length == _challenge.length
-                      ? _onSubmit
-                      : null,
-                  child: const Text('Valider'),
-                ),
-                const SizedBox(width: 12),
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('Abandonner'),
-                ),
-              ],
-            ),
-          ],
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  FilledButton(
+                    onPressed: _connected && _typed.length == _challenge.length
+                        ? _onSubmit
+                        : null,
+                    child: const Text('Valider'),
+                  ),
+                  const SizedBox(width: 12),
+                  TextButton(
+                    onPressed: () => Navigator.of(context).maybePop(),
+                    child: const Text('Abandonner'),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );
+  }
+
+  Future<void> _confirmLeave() async {
+    final ok = await confirm(
+      context,
+      title: 'Abandonner le défi ?',
+      message:
+          'Les ${_typed.length} caractères déjà tapés seront perdus. Il '
+          'faudra recommencer avec un nouveau texte.',
+      confirmLabel: 'Abandonner',
+      destructive: true,
+    );
+    if (!mounted) return;
+    if (ok) return Navigator.of(context).pop();
+    _focusNode.requestFocus();
   }
 }
 
@@ -291,7 +312,7 @@ class _Passed extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final endsAt = event.countdownEndsAt;
-    final endText = endsAt == null ? '' : ' (fin à ${formatTime(endsAt)})';
+    final endText = endsAt == null ? '' : ' (fin le ${formatDateTime(endsAt)})';
     final message = switch (event.result) {
       ChallengeResult.lockLifted =>
         'Défi réussi : le verrou est levé. Le bloc reste actif selon son '
@@ -301,9 +322,6 @@ class _Passed extends StatelessWidget {
             '$endText. '
             'Le blocage continue pendant ce temps ; le verrou sera levé à la '
             'fin, sauf si vous annulez.',
-      ChallengeResult.fallbackActivated =>
-        'Défi réussi : le mode secours est actif pendant '
-            '${formatDuration(FallbackDelays.duration)}.',
     };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,

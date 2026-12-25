@@ -4,9 +4,10 @@ import 'dart:isolate';
 
 import 'package:test/test.dart';
 
-/// The local API carries the client token, and the NextDNS transport the API
-/// key: neither may go through a proxy named by HTTP_PROXY. The environment
-/// of a process is fixed, so the clients run in a child process.
+/// The local API carries the client token, and the transport of the daemon
+/// must reach the servers directly: neither may go through a proxy named by
+/// HTTP_PROXY. The environment of a process is fixed, so the clients run in a
+/// child process.
 void main() {
   test('the CLI client and the HTTP transport ignore HTTP_PROXY', () async {
     final proxyHits = <String>[];

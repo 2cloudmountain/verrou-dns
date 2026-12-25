@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "description": "Domaines que le DNS local bloque toujours, quel que soit le mode (PLAN §4.4). Les noms DoH de NextDNS empêchent d’utiliser un autre profil NextDNS dans un navigateur (décision 015, F9) ; le moteur ne les résout jamais par le DNS local.",
+  "description": "Domaines que le DNS local bloque toujours (PLAN §4.4). Les noms DoH de NextDNS empêchent d’utiliser un autre profil NextDNS dans un navigateur (décision 015, F9) ; le moteur ne les résout jamais par le DNS local.",
   "domains": [
     "anycast.dns.nextdns.io",
     "dns.nextdns.io",

@@ -105,7 +105,7 @@ class _BlockCard extends StatelessWidget {
             if (block.pendingLock case final pending?)
               'verrou programmé le ${formatDateTime(pending.startsAt)}',
             if (lock?.exitState case CountdownRunning(:final endsAt))
-              'sortie en cours (fin à ${formatTime(endsAt)})',
+              'sortie en cours (fin le ${formatDateTime(endsAt)})',
           ].join(' · '),
         ),
         trailing: Chip(

@@ -133,7 +133,7 @@ final class FirewallRule {
   /// The interactive sessions (every program the owner starts, elevated or
   /// not), NetworkService (the DNS Client service, which runs Windows' own
   /// DoH) and LocalService. Not SYSTEM: the engine runs as SYSTEM and needs
-  /// these resolvers (fallback, reference points, NextDNS).
+  /// these resolvers (Cloudflare, Google).
   static const resolverUsers = ['S-1-5-4', 'S-1-5-20', 'S-1-5-19'];
 
   static const _sidAliases = {
@@ -163,6 +163,10 @@ final class FirewallRule {
     'LA6',
     'IF',
     'IFType',
+    'Platform',
+    'Platform2',
+    'AppPkgId',
+    'SecurityRealmId',
     'LUOwn',
     'RUAuth',
     'RMAuth',
@@ -284,21 +288,53 @@ final class WindowsSystemAdapter implements SystemAdapter {
 
   static const loopbackV4 = '127.0.0.1';
   static const loopbackV6 = '::1';
-  static const firewallRulesPath =
+  static const firewallPolicyPath =
       r'SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters'
-      r'\FirewallPolicy\FirewallRules';
+      r'\FirewallPolicy';
+  static const firewallRulesPath = '$firewallPolicyPath\\FirewallRules';
+  static const _tcpipInterfaces =
+      r'SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces';
+  static const _tcpip6Interfaces =
+      r'SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces';
 
-  static String tcpipPath(String guid) =>
-      r'SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\' + guid;
+  static String tcpipPath(String guid) => '$_tcpipInterfaces\\$guid';
 
-  static String tcpip6Path(String guid) =>
-      r'SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces\' + guid;
+  static String tcpip6Path(String guid) => '$_tcpip6Interfaces\\$guid';
 
   @override
   String get label => 'Windows';
 
   @override
-  String? get warning => null;
+  String? get warning => _warning;
+
+  /// Set by [enforce]: the rules are in place but block nothing.
+  String? _warning;
+
+  static const _firewallProfiles = [
+    'DomainProfile',
+    'StandardProfile',
+    'PublicProfile',
+  ];
+
+  /// The firewall turned off is shown, not turned on again: another security
+  /// program may have taken over.
+  void _checkFirewallOn(List<String> errors) {
+    try {
+      final off = _firewallProfiles.any(
+        (profile) =>
+            registry.read('$firewallPolicyPath\\$profile', 'EnableFirewall') ==
+            0,
+      );
+      final warning = off
+          ? 'Le pare-feu Windows est désactivé : les règles de VerrouDNS ne '
+                'bloquent rien.'
+          : null;
+      if (warning != null && warning != _warning) log?.call(warning);
+      _warning = warning;
+    } on Object catch (e) {
+      errors.add('état du pare-feu : $e');
+    }
+  }
 
   @override
   Future<List<String>> enforce() async {
@@ -306,6 +342,7 @@ final class WindowsSystemAdapter implements SystemAdapter {
     final errors = <String>[];
     _enforceDns(applied, errors);
     await _enforceFirewall(applied, errors);
+    _checkFirewallOn(errors);
     _enforcePolicies(applied, errors);
     final domains = protectedDomains;
     if (domains.isNotEmpty) {
@@ -351,6 +388,14 @@ final class WindowsSystemAdapter implements SystemAdapter {
       ),
   };
 
+  /// The DNS to put back. The loopback alone is what VerrouDNS sets: found
+  /// in a backup, it was left by an interrupted removal, and putting it back
+  /// would cut the Internet.
+  static String _withoutOurDns(String? saved) =>
+      saved == null || const [loopbackV4, loopbackV6].contains(saved.trim())
+      ? ''
+      : saved;
+
   /// Writes [dnsBackup] from the current settings (`install`, before any
   /// change). Never overwrites an existing backup: it would save VerrouDNS's
   /// own settings.
@@ -365,6 +410,11 @@ final class WindowsSystemAdapter implements SystemAdapter {
         'adapters': {
           for (final MapEntry(:key, :value) in current.entries)
             key: value.toJson(),
+        },
+        'policies': {
+          for (final policy in kBrowserPolicies)
+            if (registry.read(policy.path, policy.name) case final value?)
+              if (value is String || value is int) _policyKey(policy): value,
         },
       }),
       flush: true,
@@ -385,6 +435,24 @@ final class WindowsSystemAdapter implements SystemAdapter {
       return {
         for (final MapEntry(:key, :value) in adapters.entries)
           if (value is Map<String, Object?>) key: AdapterDns.fromJson(value),
+      };
+    } on Object {
+      return const {};
+    }
+  }
+
+  static String _policyKey(BrowserPolicy policy) =>
+      '${policy.path}\\${policy.name}';
+
+  /// Browser policies set before the installation, by [_policyKey] (none in
+  /// a backup written by an older version).
+  Map<String, Object?> _readPolicyBackup() {
+    try {
+      if (!dnsBackup.existsSync()) return const {};
+      final json = jsonDecode(dnsBackup.readAsStringSync());
+      return switch (json) {
+        {'policies': final Map<String, Object?> saved} => saved,
+        _ => const {},
       };
     } on Object {
       return const {};
@@ -455,7 +523,7 @@ final class WindowsSystemAdapter implements SystemAdapter {
       _setIfDifferent(
         adapter,
         tcpipPath(adapter.guid),
-        saved?.ipv4 ?? '',
+        _withoutOurDns(saved?.ipv4),
         ipv6: false,
         errors: errors,
       );
@@ -463,10 +531,43 @@ final class WindowsSystemAdapter implements SystemAdapter {
         _setIfDifferent(
           adapter,
           tcpip6Path(adapter.guid),
-          saved?.ipv6 ?? '',
+          _withoutOurDns(saved?.ipv6),
           ipv6: true,
           errors: errors,
         );
+      }
+    }
+    _restoreAbsentAdapters(backup, errors);
+  }
+
+  /// Adapters unplugged or disabled at the moment are not listed, but keep
+  /// our address in the registry: they would come back without any DNS.
+  void _restoreAbsentAdapters(
+    Map<String, AdapterDns> backup,
+    List<String> errors,
+  ) {
+    for (final (interfaces, ours, ipv6) in [
+      (_tcpipInterfaces, loopbackV4, false),
+      (_tcpip6Interfaces, loopbackV6, true),
+    ]) {
+      try {
+        for (final guid in registry.subKeys(interfaces)) {
+          final path = '$interfaces\\$guid';
+          if (_nameServer(path)?.trim() != ours) continue;
+          // GUIDs differ in case between the two sources.
+          final saved = [
+            for (final MapEntry(:key, :value) in backup.entries)
+              if (key.toLowerCase() == guid.toLowerCase()) value,
+          ].firstOrNull;
+          registry.writeString(
+            path,
+            'NameServer',
+            _withoutOurDns(ipv6 ? saved?.ipv6 : saved?.ipv4),
+          );
+          log?.call('DNS de la carte absente $guid : restauré.');
+        }
+      } on Object catch (e) {
+        errors.add('cartes réseau absentes : $e');
       }
     }
   }
@@ -652,8 +753,7 @@ final class WindowsSystemAdapter implements SystemAdapter {
         if (targeted.isEmpty) continue;
         registry.deleteKey(rulePath);
         final message =
-            'NRPT : règle $rule supprimée (${namespaces.join(', ')} : '
-            'domaine verrouillé)';
+            'NRPT : règle $rule supprimée (elle visait un domaine verrouillé)';
         applied.add(message);
         log?.call(message);
       } on Object catch (e) {
@@ -685,11 +785,19 @@ final class WindowsSystemAdapter implements SystemAdapter {
   }
 
   void _removePolicies(List<String> errors) {
+    final saved = _readPolicyBackup();
     for (final policy in kBrowserPolicies) {
       try {
-        registry
-          ..deleteValue(policy.path, policy.name)
-          ..deleteKeyIfEmpty(policy.path);
+        switch (saved[_policyKey(policy)]) {
+          case final String text:
+            registry.writeString(policy.path, policy.name, text);
+          case final int number:
+            registry.writeDword(policy.path, policy.name, number);
+          default:
+            registry
+              ..deleteValue(policy.path, policy.name)
+              ..deleteKeyIfEmpty(policy.path);
+        }
       } on Object catch (e) {
         errors.add('stratégie ${policy.browser} ${policy.name} : $e');
       }

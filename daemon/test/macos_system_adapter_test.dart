@@ -308,6 +308,30 @@ resolver #1
       expect(mac.store[FakeMac.key(lan)], ['127.0.0.1']);
     });
 
+    test(
+      'one failing service or published key does not stop the next ones',
+      () async {
+        mac.store[FakeMac.key('AAA')] = ['10.0.0.1'];
+        mac.store[FakeMac.key('BBB')] = ['10.0.0.2'];
+        mac.failing
+          ..add('networksetup -getdnsservers "Thunderbolt')
+          ..add('scutil <<< show ${FakeMac.key('AAA')}');
+
+        await expectLater(
+          adapter.enforce(),
+          throwsA(
+            isA<SystemAdapterException>().having(
+              (e) => e.errors.join('\n'),
+              'errors',
+              allOf(contains('« Thunderbolt Bridge »'), contains('AAA')),
+            ),
+          ),
+        );
+        expect(mac.services['Wi-Fi'], kLoopbackDns);
+        expect(mac.store[FakeMac.key('BBB')], ['127.0.0.1']);
+      },
+    );
+
     test('one failing part does not stop the others', () async {
       mac
         ..failing.add('pfctl -a')
@@ -477,14 +501,9 @@ resolver #1
 
         final applied = await adapter.enforce();
 
+        expect(names(), 'docker.internal notexample.com tailnet.ts.net');
         expect(
-          names(),
-          'com.verroudns-off docker.internal example.com.verroudns-off '
-          'harmless.verroudns-off notexample.com tailnet.ts.net '
-          'www.example.com.verroudns-off',
-        );
-        expect(
-          File('${resolver.path}/example.com.verroudns-off').readAsStringSync(),
+          File('${adapter.resolverAside.path}/example.com').readAsStringSync(),
           'nameserver 127.0.0.2\nport 5300\n',
         );
         expect(applied, hasLength(4));
@@ -497,10 +516,24 @@ resolver #1
         File('${resolver.path}/example.com').writeAsStringSync('second');
         await adapter.enforce();
 
-        expect(
-          names(),
-          'example.com.verroudns-off example.com.verroudns-off-2',
-        );
+        expect(names(), isEmpty);
+        final aside = adapter.resolverAside.path;
+        expect(File('$aside/example.com').readAsStringSync(), 'first');
+        expect(File('$aside/example.com-2').readAsStringSync(), 'second');
+      });
+
+      test('a file renamed by an older version, a hidden one and a link are '
+          'judged by their domain line too', () async {
+        const content = 'domain example.com\nnameserver 10.0.0.1\n';
+        File('${resolver.path}/foo.verroudns-off').writeAsStringSync(content);
+        File('${resolver.path}/.hidden').writeAsStringSync(content);
+        final elsewhere = File('${dir.path}/elsewhere')
+          ..writeAsStringSync(content);
+        Link('${resolver.path}/linked').createSync(elsewhere.path);
+
+        expect(await adapter.enforce(), hasLength(3));
+        expect(names(), isEmpty);
+        expect(elsewhere.existsSync(), isTrue);
       });
 
       test('removes the hosts entries of a locked domain', () async {
@@ -671,6 +704,26 @@ resolver #1
         await adapter.restore();
         expect(File('${dir.path}/pf-token').existsSync(), isFalse);
         expect(logs, contains(startsWith('Restauration : référence pf déjà')));
+      });
+
+      test('loopback left by an interrupted removal is never saved nor put '
+          'back as the original DNS', () async {
+        mac.services['Wi-Fi'] = [...kLoopbackDns];
+        final saved = await adapter.backup();
+        expect(saved.services['Wi-Fi'], isEmpty);
+
+        // A backup written by an older version may already hold it.
+        final file = File('${dir.path}/dns-backup.json');
+        file.writeAsStringSync(
+          file.readAsStringSync().replaceFirst(
+            '"Wi-Fi": []',
+            '"Wi-Fi": ["127.0.0.1", "::1"]',
+          ),
+        );
+        expect(adapter.readBackup().services['Wi-Fi'], kLoopbackDns);
+        await adapter.enforce();
+        await adapter.restore();
+        expect(mac.services['Wi-Fi'], isEmpty);
       });
 
       test('without a backup every service goes back to automatic', () async {

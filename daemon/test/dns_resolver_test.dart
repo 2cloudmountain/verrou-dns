@@ -81,6 +81,65 @@ void main() {
     expect((await ask('youtube.com')).rcode, DnsRcode.noError);
   });
 
+  test('the downloaded list comes after the blocks and before the cache; '
+      'subdomains are covered', () async {
+    await ask('vpn.example');
+    resolver
+      ..localFilter = DomainSetFilter(['both.example'])
+      ..bypassFilter = DomainSetFilter.normalized({
+        'both.example',
+        'vpn.example',
+      });
+
+    final info = await ask('vpn.example');
+    expect(info.rcode, DnsRcode.nxDomain);
+    expect(events.last.outcome, DnsOutcome.blockedByBypassList);
+    await ask('api.vpn.example');
+    expect(events.last.outcome, DnsOutcome.blockedByBypassList);
+    await ask('both.example');
+    expect(events.last.outcome, DnsOutcome.blockedLocally);
+    expect(upstream.received, hasLength(1));
+  });
+
+  test('each asker gets its own letter case back, cached or not', () async {
+    // The case is chosen by some clients to recognize their answers.
+    Uint8List query(String name) {
+      final bytes = buildQuery(name.toLowerCase(), DnsType.a);
+      final written = name.codeUnits;
+      var offset = dnsHeaderLength + 1;
+      for (final unit in written) {
+        if (unit != 0x2E) bytes[offset] = unit;
+        offset++;
+      }
+      return bytes;
+    }
+
+    Uint8List question(Uint8List message) => Uint8List.sublistView(
+      message,
+      dnsHeaderLength,
+      DnsQuery.parse(query('example.com')).questionEnd,
+    );
+
+    for (final name in ['example.com', 'ExAmPlE.com', 'eXaMpLe.CoM']) {
+      final asked = query(name);
+      final response = await resolver.resolve(asked, DnsTransport.udp);
+      expect(question(response!), question(asked), reason: name);
+    }
+    expect(upstream.received, hasLength(1));
+  });
+
+  test('a dot inside a label makes another name', () async {
+    await ask('www.example.com');
+    // One label « www.example » instead of two.
+    final odd = buildQuery('www.example.com', DnsType.a);
+    odd[dnsHeaderLength] = 11;
+    odd[dnsHeaderLength + 4] = 0x2E;
+
+    expect(DnsQuery.parse(odd).question.name, r'www\.example.com');
+    await resolver.resolve(odd, DnsTransport.udp);
+    expect(upstream.received, hasLength(2), reason: 'not the cached answer');
+  });
+
   test('serves the second identical query from the cache', () async {
     await ask('example.com');
     await ask('example.com', id: 2);

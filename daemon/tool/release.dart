@@ -143,7 +143,7 @@ Future<int> _sign(ArgResults command) async {
   final out = Directory(
     command.option('out') ?? 'build${Platform.pathSeparator}release-$mode',
   );
-  if (out.existsSync()) await out.delete(recursive: true);
+  await _clear(out, binary);
   await out.create(recursive: true);
   final copied = File('${out.path}${Platform.pathSeparator}$exeName');
   await binary.copy(copied.path);
@@ -170,6 +170,26 @@ Future<int> _sign(ArgResults command) async {
     ..writeln('Dossier : ${out.absolute.path}')
     ..writeln('Installer : verroudns update "${out.absolute.path}"');
   return 0;
+}
+
+/// Empties [out], only when it is an earlier release and nothing else: it
+/// may be any folder given with `--out`.
+Future<void> _clear(Directory out, File binary) async {
+  if (!out.existsSync()) return;
+  final entries = out.listSync();
+  final sep = Platform.pathSeparator;
+  final isRelease = File('${out.path}$sep$kReleaseManifestFileName')
+      .existsSync();
+  final holdsBinary =
+      out.resolveSymbolicLinksSync() ==
+      binary.parent.resolveSymbolicLinksSync();
+  if (entries.isNotEmpty && (!isRelease || holdsBinary)) {
+    throw _Fail(
+      '${out.path} contient autre chose qu’une version signée : refusé '
+      '(son contenu serait effacé). Choisis un dossier vide avec --out.',
+    );
+  }
+  await out.delete(recursive: true);
 }
 
 /// Name of the binary in an installed engine (see the layouts).

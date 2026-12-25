@@ -87,33 +87,6 @@ void main() {
     });
   });
 
-  group('FileSecretStore', () {
-    test('stores and reads the key, trimmed', () async {
-      final store = FileSecretStore(paths.apiKey);
-
-      expect(await store.readApiKey(), isNull);
-      await store.writeApiKey('  secret \n');
-      expect(await store.readApiKey(), 'secret');
-      expect(store.toString(), isNot(contains('secret')));
-    });
-  });
-
-  group('BootstrapStore', () {
-    test('round-trips, and ignores an unreadable file', () async {
-      final store = BootstrapStore(paths.bootstrap);
-
-      await store.save({
-        'api.nextdns.io': ['192.0.2.1'],
-      });
-      expect(store.load(), {
-        'api.nextdns.io': ['192.0.2.1'],
-      });
-
-      paths.bootstrap.writeAsStringSync('nope');
-      expect(store.load(), isEmpty);
-    });
-  });
-
   group('client token', () {
     test('is created once, then reused', () {
       final first = loadOrCreateClientToken(paths.clientToken, Random(1));
@@ -152,18 +125,11 @@ void main() {
     test('defaults to the plan values', () {
       final config = EngineConfig.load(paths.config);
 
-      expect(config.referencePoints.map((p) => p.host), [
-        'one.one.one.one',
-        'dns.quad9.net',
-        'dns.google',
-      ]);
-      expect(config.fallbackEndpoints.map((e) => e.label), [
-        'Cloudflare',
-        'Google',
-      ]);
+      expect(config.dnsServers.map((e) => e.label), ['Cloudflare', 'Google']);
     });
 
-    test('config.json replaces reference points and fallback DoH', () {
+    test('config.json replaces the DNS servers; the reference points of the '
+        'versions with NextDNS are ignored', () {
       paths.config.writeAsStringSync('''
 {
   "schemaVersion": 1,
@@ -176,8 +142,7 @@ void main() {
 
       final config = EngineConfig.load(paths.config);
 
-      expect(config.referencePoints.single.ips, ['94.140.14.14']);
-      expect(config.fallbackEndpoints.single.label, 'AdGuard');
+      expect(config.dnsServers.single.label, 'AdGuard');
     });
 
     test('an invalid config.json is an error, not silently ignored', () {

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:verroudns_daemon/src/system/binary_files.dart';
 import 'package:verroudns_daemon/src/system/command_runner.dart';
 import 'package:verroudns_daemon/src/system/macos/launchd.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_layout.dart';
@@ -15,13 +16,20 @@ import 'package:verroudns_daemon/src/update/update_manager.dart';
 /// Common file work; the platforms only differ in how a binary is finished
 /// (owner, mode) and how a running one is replaced.
 abstract base class FileReleaseInstaller implements ReleaseInstaller {
-  FileReleaseInstaller({required this.installed, required this.spare});
+  FileReleaseInstaller({
+    required this.installed,
+    required this.spare,
+    required this.keepAside,
+  });
 
   /// The binary the services run.
   final File installed;
 
   /// Its spare copy, in the data folder (SYSTEM / root only).
   final File spare;
+
+  /// Whether a running binary has to be renamed to make room for the new one.
+  final bool keepAside;
 
   @override
   File get spareExecutable => spare;
@@ -31,28 +39,14 @@ abstract base class FileReleaseInstaller implements ReleaseInstaller {
 
   @override
   Future<void> putInPlace(File source, void Function(String) log) async {
-    await _copyOver(source, spare);
-    await _copyOver(source, installed);
+    for (final target in [spare, installed]) {
+      await replaceBinary(source, target, finish: finish, keepAside: keepAside);
+    }
     log('Binaire mis en place : ${installed.path} (et sa copie de secours).');
-  }
-
-  /// Writes [source] next to [target], finishes it, then renames it over
-  /// [target]. The running process keeps its old file open.
-  Future<void> _copyOver(File source, File target) async {
-    await target.parent.create(recursive: true);
-    final fresh = File('${target.path}.new');
-    if (fresh.existsSync()) await fresh.delete();
-    await source.copy(fresh.path);
-    await finish(fresh);
-    await moveRunningAside(target);
-    await fresh.rename(target.path);
   }
 
   /// Owner and mode of a freshly copied binary.
   Future<void> finish(File file);
-
-  /// Makes room for the new file when [target] may be running.
-  Future<void> moveRunningAside(File target);
 }
 
 /// Windows: a running executable cannot be overwritten, but it can be
@@ -62,6 +56,7 @@ final class WindowsReleaseInstaller extends FileReleaseInstaller {
     : super(
         installed: File(layout.installedExecutable),
         spare: File('${layout.dataPaths.bin.path}\\${layout.executableName}'),
+        keepAside: true,
       );
 
   final WindowsLayout layout;
@@ -70,13 +65,6 @@ final class WindowsReleaseInstaller extends FileReleaseInstaller {
   @override
   Future<void> finish(File file) async {
     // Rights come from the folder (set by `install`).
-  }
-
-  @override
-  Future<void> moveRunningAside(File target) async {
-    if (!target.existsSync()) return;
-    final stamp = DateTime.now().toUtc().millisecondsSinceEpoch;
-    await target.rename('${target.path}.old-$stamp');
   }
 
   /// The engine's cross guard starts a stopped guardian within 5 s, on the
@@ -102,6 +90,7 @@ final class MacReleaseInstaller extends FileReleaseInstaller {
     : super(
         installed: File(layout.installedExecutable),
         spare: File(layout.spareExecutable),
+        keepAside: false,
       );
 
   final MacLayout layout;
@@ -112,11 +101,6 @@ final class MacReleaseInstaller extends FileReleaseInstaller {
     // As `install` and the guardian set them; the umask would give 700.
     await _run('/usr/sbin/chown', ['root:wheel', file.path]);
     await _run('/bin/chmod', ['755', file.path]);
-  }
-
-  @override
-  Future<void> moveRunningAside(File target) async {
-    // rename() replaces the old file atomically.
   }
 
   @override

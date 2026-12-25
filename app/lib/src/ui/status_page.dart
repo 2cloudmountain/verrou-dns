@@ -2,12 +2,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:verroudns_app/src/state/navigation.dart';
 import 'package:verroudns_app/src/state/providers.dart';
-import 'package:verroudns_app/src/ui/challenge_page.dart';
 import 'package:verroudns_app/src/ui/format.dart';
 import 'package:verroudns_app/src/ui/widgets.dart';
 import 'package:verroudns_core/verroudns_core.dart';
 
-/// The engine's status (PLAN §2.2): mode, NextDNS, trusted time, fallback.
+/// The engine's status (PLAN §2.2): mode, DNS server,
+/// anti-bypass list, trusted time.
 class StatusPage extends ConsumerWidget {
   const StatusPage({super.key});
 
@@ -43,7 +43,6 @@ class StatusPage extends ConsumerWidget {
         if (status.pendingUpdate case final update?)
           Notice(_pendingUpdateLine(update)),
         _ModeCard(status),
-        _FallbackCard(status),
         _BlocksCard(status),
         _EngineCard(snapshot),
       ],
@@ -73,19 +72,16 @@ class _NeverReached extends StatelessWidget {
   );
 }
 
-class _ModeCard extends ConsumerWidget {
+class _ModeCard extends StatelessWidget {
   const _ModeCard(this.status);
 
   final EngineStatus status;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final (icon, color) = switch (status.mode) {
       EngineMode.normal => (Icons.verified_user, scheme.primary),
-      EngineMode.notConfigured => (Icons.settings_suggest, scheme.tertiary),
-      EngineMode.fallback => (Icons.emergency, scheme.tertiary),
-      EngineMode.apiAccessLost ||
       EngineMode.degraded ||
       EngineMode.unknown => (Icons.gpp_maybe, scheme.error),
     };
@@ -95,103 +91,29 @@ class _ModeCard extends ConsumerWidget {
       iconColor: color,
       children: [
         Text(modeExplanation(status.mode)),
-        if (status.mode == EngineMode.notConfigured) ...[
-          const SizedBox(height: 12),
-          FilledButton.tonal(
-            onPressed: () =>
-                ref.read(homeTabProvider.notifier).select(HomeTab.settings),
-            child: const Text('Configurer NextDNS'),
-          ),
-        ],
         if (status.degradedSince case final since?)
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Text('Mode dégradé depuis le ${formatDateTime(since)}.'),
           ),
+        if (!status.dnsReachable && status.mode != EngineMode.degraded) ...[
+          const SizedBox(height: 12),
+          const Notice(
+            'Aucun serveur DNS ne répond : plus aucun site ne s’ouvre '
+            '(blocage par défaut). Le moteur réessaie tout seul.',
+            kind: NoticeKind.warning,
+          ),
+        ],
+        if (status.bypassList?.warning case final warning?) ...[
+          const SizedBox(height: 12),
+          Notice(warning, kind: NoticeKind.warning),
+        ],
         if (status.systemError case final error?) ...[
           const SizedBox(height: 12),
           Notice('Application au système : $error', kind: NoticeKind.error),
         ],
       ],
     );
-  }
-}
-
-class _FallbackCard extends ConsumerWidget {
-  const _FallbackCard(this.status);
-
-  final EngineStatus status;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final activeUntil = status.fallbackActiveUntil;
-    final upstream = status.fallbackUpstream;
-    final via = upstream == null ? '' : ' (via $upstream)';
-    if (activeUntil == null &&
-        !status.fallbackAvailable &&
-        status.nextDnsReachable) {
-      return const SizedBox.shrink();
-    }
-    return SectionCard(
-      title: 'Mode secours',
-      icon: Icons.emergency_outlined,
-      children: [
-        if (activeUntil != null)
-          Text(
-            'Actif jusqu’à ${formatTime(activeUntil)}$via. '
-            'Retour automatique sur NextDNS dès qu’il répond.',
-          )
-        else if (status.fallbackAvailable)
-          Text(
-            'NextDNS est injoignable depuis un moment alors '
-            'qu’Internet répond. Le mode secours bascule le DNS vers un DoH '
-            'de secours pendant ${formatDuration(FallbackDelays.duration)}, '
-            'en filtrant localement tous les blocs '
-            'actifs. Il faut recopier un texte de '
-            '${ExitPolicyDefaults.fallbackChallengeLength} caractères.',
-          )
-        else
-          Text(
-            'NextDNS ne répond pas : plus aucune résolution DNS (blocage par '
-            'défaut). Le mode secours deviendra disponible après '
-            '${formatDuration(FallbackDelays.availableAfter)} de '
-            'panne, si Internet reste joignable.',
-          ),
-        if (status.fallbackAvailable) ...[
-          const SizedBox(height: 12),
-          FilledButton.tonal(
-            onPressed: () => _start(context, ref),
-            child: Text(
-              activeUntil == null
-                  ? 'Activer le mode secours…'
-                  : 'Prolonger le mode secours…',
-            ),
-          ),
-        ],
-      ],
-    );
-  }
-
-  Future<void> _start(BuildContext context, WidgetRef ref) async {
-    try {
-      final started = await ref.read(apiProvider).startFallback();
-      if (!context.mounted) return;
-      if (started case ExitChallengeStarted(:final challenge)) {
-        await Navigator.of(context).push(
-          MaterialPageRoute<void>(
-            builder: (_) => ChallengePage(
-              title: 'Mode secours',
-              explanation:
-                  'Recopiez ce texte pour activer le mode secours pendant '
-                  '30 min.',
-              challenge: challenge,
-            ),
-          ),
-        );
-      }
-    } on ApiException catch (e) {
-      if (context.mounted) showError(context, e);
-    }
   }
 }
 
@@ -226,7 +148,7 @@ class _EngineCard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final status = snapshot.status!;
     final monotonic = ref.watch(monotonicClockProvider);
-    final failingSince = status.nextDnsFailingSince;
+    final failingSince = status.dnsFailingSince;
     final since = failingSince == null
         ? ''
         : ' depuis ${formatTime(failingSince)}';
@@ -247,19 +169,18 @@ class _EngineCard extends ConsumerWidget {
           ),
         ),
         InfoRow(
-          'NextDNS (DoH)',
-          status.nextDnsReachable ? 'Joignable' : 'Injoignable$since',
-          isError: !status.nextDnsReachable,
+          'Serveur DNS',
+          status.dnsReachable
+              ? status.dnsServer ?? 'Joignable'
+              : 'Aucun ne répond$since',
+          isError: !status.dnsReachable,
         ),
-        InfoRow('Profil NextDNS', status.profileId ?? 'Aucun'),
-        InfoRow(
-          'Dernière synchronisation',
-          status.lastSyncAt == null
-              ? 'Jamais'
-              : formatDateTime(status.lastSyncAt!),
-        ),
-        if (status.lastSyncError case final error?)
-          InfoRow('Erreur de synchronisation', error, isError: true),
+        if (status.bypassList case final list?)
+          InfoRow(
+            'Liste anti-contournement',
+            _bypassListLine(list),
+            isError: list.updatedAt == null,
+          ),
       ],
     );
   }
@@ -277,3 +198,8 @@ String _pendingUpdateLine(PendingUpdateView update) {
       : ' (le délai commencera dès que l’heure fiable sera connue)';
   return 'Mise à jour ${update.version}+${update.build} en attente$tail';
 }
+
+String _bypassListLine(BypassListStatus list) => switch (list.updatedAt) {
+  null => 'Absente',
+  final at => '${list.domainCount} domaines, du ${formatDateTime(at)}',
+};

@@ -17,9 +17,6 @@ enum Weekday {
   /// Key used in JSON (`mon` ... `sun`).
   final String jsonKey;
 
-  /// Matches [DateTime.weekday] (1 = Monday ... 7 = Sunday).
-  int get isoNumber => index + 1;
-
   static Weekday fromJsonKey(String key) => values.firstWhere(
     (d) => d.jsonKey == key,
     orElse: () => throw FormatException('Unknown weekday "$key"'),

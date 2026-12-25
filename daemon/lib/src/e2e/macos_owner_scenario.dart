@@ -17,8 +17,7 @@ List<Phase> macosOwnerPhases(MacosE2eOps ops, [MacLayout? layout]) =>
 /// The owner only acts when asked (connect or disconnect the VPN, answer
 /// one question); every check is automatic. No lock is set, so the
 /// uninstall at the end does not wait. The `pf` anchors of other tools are
-/// checked after the uninstall, and A tells when they would stop the
-/// fallback mode.
+/// checked after the uninstall.
 final class MacosOwnerScenario {
   MacosOwnerScenario(this.ops, this.layout)
     : _base = MacScenario(ops, layout),
@@ -37,7 +36,7 @@ final class MacosOwnerScenario {
   List<Phase> phases() => [
     Phase('A', 'Préparation (rien n’est modifié)', _preparation),
     Phase('B', 'Installation', _base.installation),
-    Phase('C', 'Configuration NextDNS et blocage', _base.blocking),
+    Phase('C', 'Blocage', _base.blocking),
     Phase('P-1', 'Surfshark (WireGuard, puis IKEv2)', _surfshark),
     Phase('P-3', 'Veille et réveil', (ctx) => _bypass.sleepCheck(ctx, 'P-3')),
     Phase('P-4', 'Cold Turkey', _coldTurkey),
@@ -49,7 +48,6 @@ final class MacosOwnerScenario {
   Future<void> _preparation(PhaseContext ctx) async {
     await _base.preparation(ctx);
     await _bypass.recordAnchors(ctx);
-    await _bypass.referencePointsReachable(ctx);
   }
 
   // --- P-1 -----------------------------------------------------------------

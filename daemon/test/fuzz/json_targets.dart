@@ -101,11 +101,6 @@ final _codecs = <_Codec<Object?>>[
     (j) => ExtendLockRequest.fromJson(_map(j)),
     (v) => v.toJson(),
   ),
-  _Codec<SetupRequest>(
-    'SetupRequest',
-    (j) => SetupRequest.fromJson(_map(j)),
-    (v) => v.toJson(),
-  ),
   _Codec<UninstallRequest>(
     'UninstallRequest',
     (j) => UninstallRequest.fromJson(_map(j)),
@@ -144,6 +139,26 @@ final _codecs = <_Codec<Object?>>[
   _Codec<BlockTemplate>(
     'BlockTemplate',
     (j) => BlockTemplate.fromJson(_map(j)),
+    (v) => v.toJson(),
+  ),
+  _Codec<VpnView>(
+    'VpnView',
+    (j) => VpnView.fromJson(_map(j)),
+    (v) => v.toJson(),
+  ),
+  _Codec<SetVpnRequest>(
+    'SetVpnRequest',
+    (j) => SetVpnRequest.fromJson(_map(j)),
+    (v) => v.toJson(),
+  ),
+  _Codec<BypassListStatus>(
+    'BypassListStatus',
+    (j) => BypassListStatus.fromJson(_map(j)),
+    (v) => v.toJson(),
+  ),
+  _Codec<VpnChange>(
+    'VpnChange',
+    (j) => VpnChange.fromJson(_map(j)),
     (v) => v.toJson(),
   ),
 ];
@@ -186,6 +201,13 @@ EngineState randomState(Random r) => EngineState(
   ],
   lastKnownTrustedTime: r.chance(0.5) ? monday(9) : null,
   nextDnsProfileId: r.chance(0.7) ? r.pick(const ['abc123', 'x1']) : null,
+  vpnId: r.pick(const [kNoVpnId, 'surfshark', 'nordvpn', 'unknown-vpn']),
+  vpnChange: r.chance(0.3)
+      ? VpnChange(
+          vpnId: 'mullvad',
+          requestedAt: r.chance(0.5) ? monday(9) : null,
+        )
+      : null,
 );
 
 /// Valid JSON values to damage, one per codec family.
@@ -218,9 +240,16 @@ Object? _sample(Random r, String codec, JsonMap statusJson) {
       'exitPolicy': {'randomTextLength': 20, 'countdownSeconds': 900},
     },
     'ExtendLockRequest' => {'extendBySeconds': r.pick(fuzzOddNumbers)},
-    'SetupRequest' => {'apiKey': r.text(10)},
     'UninstallRequest' => {'force': r.nextBool()},
-    'EngineStatus' => status.toJson(),
+    'EngineStatus' => {
+      ...status.toJson(),
+      if (r.chance(0.5))
+        'bypassList': BypassListStatus(
+          domainCount: r.range(0, 200000),
+          updatedAt: r.chance(0.5) ? monday(10) : null,
+          warning: r.chance(0.5) ? 'Liste absente.' : null,
+        ).toJson(),
+    },
     'BlockView' => BlockView(
       block: block,
       active: r.nextBool(),
@@ -247,6 +276,36 @@ Object? _sample(Random r, String codec, JsonMap statusJson) {
     'ApiError' => ApiError.fromViolations(const [
       RuleViolation('LOCK_FORBIDS_REMOVAL', 'Non.'),
     ]).toJson(),
+    'VpnView' => VpnView(
+      current: VpnChoice.of(
+        r.pick([kNoVpnId, for (final v in kKnownVpns) v.id]),
+      ),
+      pending: r.chance(0.5)
+          ? PendingVpnView(
+              vpn: VpnChoice.of(r.pick([for (final v in kKnownVpns) v.id])),
+              requestedAt: r.chance(0.5) ? monday(10) : null,
+              readyAt: r.chance(0.5)
+                  ? monday(10).add(kLockedVpnChangeDelay)
+                  : null,
+            )
+          : null,
+      choices: [
+        VpnChoice.of(kNoVpnId),
+        for (final v in kKnownVpns) VpnChoice.of(v.id),
+      ],
+    ).toJson(),
+    'SetVpnRequest' => SetVpnRequest(
+      r.pick([kNoVpnId, for (final v in kKnownVpns) v.id, r.text(8)]),
+    ).toJson(),
+    'BypassListStatus' => BypassListStatus(
+      domainCount: r.range(0, 200000),
+      updatedAt: r.chance(0.5) ? monday(10) : null,
+      warning: r.chance(0.5) ? 'Liste absente.' : null,
+    ).toJson(),
+    'VpnChange' => VpnChange(
+      vpnId: r.pick([kNoVpnId, for (final v in kKnownVpns) v.id]),
+      requestedAt: r.chance(0.5) ? monday(10) : null,
+    ).toJson(),
     _ => BlockTemplate(
       id: 'yt',
       name: 'YouTube',
@@ -397,12 +456,7 @@ Future<void> _stateFiles(Random r) async {
     }
 
     // The other files of the data folder never stop the engine.
-    for (final file in [
-      paths.profile,
-      paths.degradedSince,
-      paths.bootstrap,
-      paths.config,
-    ]) {
+    for (final file in [paths.degradedSince, paths.config]) {
       file.parent.createSync(recursive: true);
       final content = _randomFile(r);
       if (content.bytes != null) {
@@ -413,12 +467,7 @@ Future<void> _stateFiles(Random r) async {
         );
       }
     }
-    final profile = ProfileStore(paths.profile).read();
-    if (profile != null && !EngineState.isValidProfileId(profile)) {
-      fuzzFail('invalid profile id $profile accepted');
-    }
     DegradedSinceStore(paths.degradedSince).read();
-    BootstrapStore(paths.bootstrap).load();
     try {
       EngineConfig.load(paths.config);
     } on FormatException {
@@ -463,18 +512,67 @@ void _checkLockMerge(
       floor = known;
     }
   }
-  DateTime end(Lock lock) => switch (lock.exitState) {
-    CountdownRunning(:final endsAt) when endsAt.isBefore(lock.until!) => endsAt,
-    _ => lock.until!,
+  DateTime? end(Lock lock) => switch (lock.exitState) {
+    CountdownRunning(:final endsAt)
+        when lock.until == null || endsAt.isBefore(lock.until!) =>
+      endsAt,
+    _ => lock.until,
   };
   for (final s in readable) {
     for (final block in s.blocks) {
       final lock = block.lock;
       if (lock == null || settleLock(lock, floor) == null) continue;
       final kept = state.blockById(block.id)?.lock;
-      if (kept == null || end(kept).isBefore(end(lock))) {
+      final keptEnd = kept == null ? null : end(kept);
+      final lockEnd = end(lock);
+      if (kept == null ||
+          (keptEnd != null && (lockEnd == null || keptEnd.isBefore(lockEnd)))) {
         fuzzFail('the fallback shortened the lock of ${block.id}');
       }
+    }
+  }
+  // Independent oracle for the merged VPN (decision 024): when no lock is
+  // restored, chosen keeps its VPN and waiting change; otherwise the VPN is
+  // that of the older file(s) whose locks were restored (none if they
+  // disagree), with no waiting change.
+  if (restored.isEmpty) {
+    if (state.vpnId != chosen.vpnId || state.vpnChange != chosen.vpnChange) {
+      fuzzFail('fallback without restored lock changed the VPN');
+    }
+  } else {
+    if (state.vpnChange != null) {
+      fuzzFail('fallback with restored lock kept a waiting VPN change');
+    }
+    final bestEnd = <String, DateTime?>{
+      for (final b in chosen.blocks)
+        if (b.lock case final lock?) b.id: end(lock),
+    };
+    final knownIds = {for (final b in chosen.blocks) b.id};
+    final sourceVpns = <String>{};
+    for (final s in readable.skip(1)) {
+      for (final block in s.blocks) {
+        final lock = block.lock;
+        if (lock == null || settleLock(lock, floor) == null) continue;
+        final candidate = end(lock);
+        final hasLock = bestEnd.containsKey(block.id);
+        final current = bestEnd[block.id];
+        final strengthens =
+            !knownIds.contains(block.id) ||
+            !hasLock ||
+            (current != null &&
+                (candidate == null || candidate.isAfter(current)));
+        if (!strengthens) continue;
+        knownIds.add(block.id);
+        bestEnd[block.id] = candidate;
+        sourceVpns.add(s.vpnId);
+      }
+    }
+    final expectedVpn = sourceVpns.length == 1 ? sourceVpns.single : kNoVpnId;
+    if (state.vpnId != expectedVpn) {
+      fuzzFail(
+        'fallback VPN is "${state.vpnId}", expected "$expectedVpn" '
+        '(sources: $sourceVpns)',
+      );
     }
   }
 }

@@ -159,11 +159,8 @@ final class PhaseContext {
   }
 
   /// Runs `verroudns-dev` and keeps its output as evidence.
-  Future<CommandOutcome> cli(
-    List<String> arguments, {
-    bool withApiKey = false,
-  }) async {
-    final r = await host.verroudns(arguments, withApiKey: withApiKey);
+  Future<CommandOutcome> cli(List<String> arguments) async {
+    final r = await host.verroudns(arguments);
     evidence.save(
       'verroudns ${arguments.join(' ')}',
       '> verroudns-dev ${arguments.join(' ')}\ncode ${r.exitCode}\n'

@@ -34,11 +34,6 @@ void main() {
 
   String report() => File('${dir.path}/rapport.md').readAsStringSync();
 
-  String allFiles() => [
-    for (final f in dir.listSync(recursive: true).whereType<File>())
-      f.readAsStringSync(),
-  ].join('\n');
-
   group('happy path', () {
     test('passes every phase and leaves the Mac as before', () async {
       final code = await runner().run();
@@ -54,7 +49,6 @@ void main() {
         'M-1.',
         'M-13.',
         'M-10/11.',
-        'M-12.',
         'M-16.',
         'M-2/3.',
         'M-14.',
@@ -64,7 +58,7 @@ void main() {
         'M-5.',
         'M-6.',
         'M-4.',
-        'M-12s.',
+        'M-12.',
         'M-7.',
         'M-17.',
       ]) {
@@ -79,7 +73,6 @@ void main() {
       expect(mac.resolverFiles, isEmpty);
       expect(mac.pfConf, FakeMacosBypassMachine.defaultPfConf);
       expect(mac.port53Squatted, isFalse);
-      expect(allFiles(), isNot(contains(FakeMacosBypassMachine.fakeMacApiKey)));
     });
 
     test('runs every automated macOS bypass attack in order', () async {
@@ -89,7 +82,6 @@ void main() {
       expect(
         mac.commands,
         containsAllInOrder([
-          'resolve api.nextdns.io',
           'verroudns lock add test --for 10m --text 20',
           'nc (user) 1.1.1.1:443',
           'nc (user) 8.8.8.8:443',
@@ -104,7 +96,6 @@ void main() {
           'hosts clean',
           'dig (user) @208.67.222.222 -p 5353 example.org',
           'dig (user) @208.67.222.222 -p 443 example.org',
-          'DELETE /profiles/abc123',
           'verroudns uninstall',
           'POST /v1/uninstall (no admin)',
           'pkill -9 engine',
@@ -154,34 +145,6 @@ void main() {
     });
 
     test(
-      'M-12: recreates deleted profile while keeping block active',
-      () async {
-        final code = await runner().run();
-
-        expect(code, E2eExit.ok, reason: console.join('\n'));
-        final text = report();
-        expect(text, contains('Adresses de api.nextdns.io relevées (M-12)'));
-        expect(
-          text,
-          contains('M-12 : profil abc123 supprimé par l’API NextDNS'),
-        );
-        expect(
-          text,
-          contains('M-12 : nouveau profil NextDNS créé en moins de 150 s'),
-        );
-        expect(text, contains('def456'));
-        expect(
-          text,
-          contains('M-12 : example.org bloqué pendant toute la fenêtre'),
-        );
-        expect(
-          allFiles(),
-          isNot(contains(FakeMacosBypassMachine.fakeMacApiKey)),
-        );
-      },
-    );
-
-    test(
       'M-17: enters degraded mode, refuses immediate uninstall, then removes',
       () async {
         final code = await runner().run();
@@ -190,7 +153,12 @@ void main() {
         final text = report();
         expect(
           text,
-          contains('M-17 : moteur en mode dégradé après effacement de l’état'),
+          allOf(
+            contains('M-17 : état repris de la copie de secours'),
+            contains('M-17 : verrou toujours en vigueur, uninstall refusé'),
+            contains('M-17 : moteur en mode dégradé après effacement des deux'),
+            contains('M-17 : example.com sans réponse (SERVFAIL)'),
+          ),
         );
         expect(
           text,
@@ -205,7 +173,7 @@ void main() {
   });
 
   group('extended campaign (2026-12-16)', () {
-    test('runs M-18, M-9, M-5, M-6, M-4, the fallback and M-7', () async {
+    test('runs M-18, M-9, M-5, M-6, M-4, M-12 and M-7', () async {
       final code = await runner().run();
 
       expect(code, E2eExit.ok, reason: console.join('\n'));
@@ -217,7 +185,7 @@ void main() {
         text,
         contains('M-5 : DoH personnalisé https://1.1.1.1/dns-query sans effet'),
       );
-      expect(text, contains('contournement attendu (limite assumée)'));
+      expect(text, contains('https://doh.libredns.gr/dns-query sans effet'));
       expect(text, contains('M-6 : DNS du nouveau service « VerrouEssai »'));
       expect(
         text,
@@ -225,15 +193,15 @@ void main() {
       );
       expect(text, contains('M-4 : heure du moteur inchangée'));
       expect(text, contains('M-4 : planning et verrou inchangés'));
-      expect(text, contains('M-12 : mode secours disponible'));
-      expect(text, contains('M-12 : retour automatique à NextDNS'));
+      expect(text, contains('M-12 : nom inconnu en échec (SERVFAIL)'));
+      expect(text, contains('M-12 : résolution revenue d’elle-même'));
       expect(text, contains('M-7 : veille de 61 s puis réveil'));
       expect(text, contains('Ancres pf des autres outils toujours chargées'));
       // Everything put back.
       expect(mac.clockOffset, Duration.zero);
       expect(mac.zone, 'Europe/Paris');
       expect(mac.networkTime, isTrue);
-      expect(mac.nextDnsCut, isFalse);
+      expect(mac.upstreamsCut, isFalse);
       expect(mac.published.keys, ['ABC']);
       expect(mac.adapters.keys, isNot(contains('VerrouEssai')));
       // The watchdog never fires because of the clock jumps.
@@ -268,17 +236,6 @@ void main() {
       expect(mac.commands, isNot(contains('pmset sleepnow')));
     });
 
-    test('warns that the fallback is impossible when a local pf rule blocks '
-        'the reference points', () async {
-      mac.faults.add('reference-points-blocked');
-
-      final code = await runner().run();
-
-      expect(code, E2eExit.ok, reason: console.join('\n'));
-      expect(report(), contains('IMPOSSIBLE sur cette machine'));
-      expect(mac.commands, isNot(contains('pfctl test anchor load')));
-    });
-
     test('notes when a network service cannot be created', () async {
       mac.faults.add('no-new-service');
 
@@ -297,8 +254,7 @@ void main() {
       ('vpn-dns-not-rewritten', 'M-6', 'M-6 : DNS publié par le VPN'),
       ('engine-follows-clock', 'M-4', 'M-4 : heure du moteur inchangée'),
       ('lock-follows-clock', 'M-4', 'M-4 : verrou et date de fin inchangés'),
-      ('fail-open', 'M-12s', 'M-12 : nom inconnu en échec'),
-      ('no-fallback', 'M-12s', 'M-12 : mode secours disponible'),
+      ('fail-open', 'M-12', 'M-12 : nom inconnu en échec (SERVFAIL)'),
       ('drops-other-anchors', 'M-14', 'Ancres pf des autres outils'),
     ]) {
       test(
@@ -315,7 +271,7 @@ void main() {
           expect(mac.clockOffset, Duration.zero);
           expect(mac.zone, 'Europe/Paris');
           expect(mac.networkTime, isTrue);
-          expect(mac.nextDnsCut, isFalse);
+          expect(mac.upstreamsCut, isFalse);
           expect(mac.published.keys, ['ABC']);
           expect(mac.adapters.keys, isNot(contains('VerrouEssai')));
         },
@@ -445,36 +401,12 @@ void main() {
       },
     );
 
-    test('NextDNS profile not recreated stops at M-12 and restores', () async {
-      mac.faults.add('no-profile-recreate');
+    test('a lost spare copy fails M-17', () async {
+      mac.faults.add('no-copy');
 
-      final code = await runner().run();
-
-      expect(code, E2eExit.failedRestored);
-      expect(
-        report(),
-        contains('M-12 : nouveau profil NextDNS créé en moins de 150 s'),
-      );
-      expect(mac.rescues, [false]);
-      expect(mac.installed, isFalse);
+      expect(await runner().run(), E2eExit.failedRestored);
+      expect(report(), contains('M-17 : état repris de la copie de secours'));
     });
-
-    test(
-      'example.org resolving during M-12 deletion window fails and restores',
-      () async {
-        mac.faults.add('m12-unblocked-during-window');
-
-        final code = await runner().run();
-
-        expect(code, E2eExit.failedRestored);
-        expect(
-          report(),
-          contains('M-12 : example.org bloqué pendant toute la fenêtre'),
-        );
-        expect(mac.rescues, [false]);
-        expect(mac.installed, isFalse);
-      },
-    );
 
     test(
       'uninstall accepted immediately in degraded mode stops at M-17',

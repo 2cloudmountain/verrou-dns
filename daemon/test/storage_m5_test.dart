@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:test/test.dart';
 import 'package:verroudns_core/verroudns_core.dart';
@@ -8,7 +7,7 @@ import 'package:verroudns_daemon/verroudns_daemon.dart';
 import 'support/engine_fakes.dart';
 
 /// Storage added in M5 (decision 009 §7): rotation of the state backups,
-/// `profile.json`, the degraded mode files, DPAPI secret store.
+/// the degraded mode files.
 void main() {
   late Directory dir;
   late DataPaths paths;
@@ -159,6 +158,28 @@ void main() {
       expect(loaded.restoredLocks, ['a']);
     });
 
+    test('a lock with an end beats one during the slots, whichever file is '
+        'newer', () {
+      final slots = Lock(
+        until: null,
+        mode: LockMode.duringSlots,
+        exitPolicy: ExitPolicy.none(),
+        timeZone: frozenUtc,
+      );
+      for (final (newer, older) in [
+        (lockUntil(monday(18)), slots),
+        (slots, lockUntil(monday(18))),
+      ]) {
+        final merged = mergeBackupLocks(
+          EngineState(blocks: [block('a', lock: newer)]),
+          [
+            EngineState(blocks: [block('a', lock: older)]),
+          ],
+        );
+        expect(merged.state.blockById('a')!.lock!.until, monday(18));
+      }
+    });
+
     test('a lock missing from the chosen backup is put back', () {
       // The early exit or a rolled-back file removed the lock: it returns.
       // state.json was deleted (not written here).
@@ -168,6 +189,36 @@ void main() {
       final loaded = StateStore(paths).loadWithSource(allowFirstStart: false);
 
       expect(loaded.state.blockById('a')!.lock!.until, monday(18));
+    });
+
+    test('a restored lock brings back its VPN, without a waiting change', () {
+      void save(File file, String vpn, {Lock? lock, VpnChange? change}) =>
+          file.writeAsStringSync(
+            EngineState(
+              blocks: [block('a', lock: lock)],
+              vpnId: vpn,
+              vpnChange: change,
+            ).encode(),
+          );
+      EngineState load() => StateStore(paths).loadWithSource().state;
+      final backups = paths.stateBackups;
+      final waiting = VpnChange(vpnId: 'mullvad', requestedAt: monday(1));
+
+      // Early exit, then a VPN chosen freely: both are undone.
+      save(backups[0], 'nordvpn', change: waiting);
+      save(backups[1], kNoVpnId, lock: lockUntil(monday(18)));
+      expect(load().vpnId, kNoVpnId);
+      expect(load().vpnChange, isNull);
+
+      // Two files each restore a longer lock and disagree: none is allowed.
+      save(backups[1], 'nordvpn', lock: lockUntil(monday(18)));
+      save(backups[2], 'mullvad', lock: lockUntil(monday(20)));
+      expect(load().vpnId, kNoVpnId);
+
+      // No lock restored: the most recent file is right.
+      save(backups[0], 'nordvpn', lock: lockUntil(monday(20)), change: waiting);
+      expect(load().vpnId, 'nordvpn');
+      expect(load().vpnChange, waiting);
     });
 
     test('a locked block missing from the chosen backup is added', () {
@@ -277,18 +328,15 @@ void main() {
       expect(paths.degradedLog.readAsLinesSync(), hasLength(2));
     });
 
-    test('ProfileStore round-trips and ignores an unreadable file', () async {
-      final store = ProfileStore(paths.profile);
+    test('the reason of a refused file quotes none of its content', () {
+      paths.state.writeAsStringSync('{"domains": ["secret.example" ');
+      final error = unreadable(StateStore(paths));
 
-      expect(store.read(), isNull);
-      await store.write('abc123');
-      expect(store.read(), 'abc123');
+      recordDegradedEntry(paths, error, DateTime.utc(2026, 12, 3));
 
-      paths.profile.writeAsStringSync('garbage');
-      expect(store.read(), isNull);
-      // Valid JSON, invalid id: the DoH address could not be built.
-      paths.profile.writeAsStringSync('{"profileId": "abc/x"}');
-      expect(store.read(), isNull);
+      expect(paths.degradedLog.readAsStringSync(), isNot(contains('secret')));
+      expect(error.message, isNot(contains('secret')));
+      expect(error.message, contains('position'));
     });
 
     test('DegradedSinceStore keeps the earliest date', () async {
@@ -307,32 +355,6 @@ void main() {
       expect(store.read(), isNull);
     });
   });
-
-  group('DpapiSecretStore', () {
-    test('stores only the encrypted key', () async {
-      final store = DpapiSecretStore(paths.apiKeyDpapi, _XorCipher());
-
-      expect(await store.readApiKey(), isNull);
-      await store.writeApiKey('  secret-key \n');
-
-      expect(await store.readApiKey(), 'secret-key');
-      expect(
-        String.fromCharCodes(paths.apiKeyDpapi.readAsBytesSync()),
-        isNot(contains('secret-key')),
-      );
-      expect(store.toString(), isNot(contains('secret')));
-    });
-  });
-}
-
-/// A reversible stand-in for DPAPI (the real one is tested on Windows).
-final class _XorCipher implements SecretCipher {
-  @override
-  Uint8List protect(Uint8List data) =>
-      Uint8List.fromList([for (final b in data) b ^ 0x5a]);
-
-  @override
-  Uint8List unprotect(Uint8List blob) => protect(blob);
 }
 
 StateUnreadableException unreadable(StateStore store) {

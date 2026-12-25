@@ -46,6 +46,11 @@ final class WindowsLayout {
 
   DataPaths get dataPaths => DataPaths(Directory(dataDir));
 
+  /// `C:\ProgramData\VerrouDNS-dev-secours`: spare copy of the state
+  /// (decision 024, D7). No space in it: see
+  /// `WindowsInstaller._deleteAsSystem`.
+  String get stateCopyDir => _join(programData, '$baseName-secours');
+
   /// `C:\ProgramData\VerrouDNS-archive-<stamp>` (no `-dev`: the stamp tells
   /// them apart, and the archive is only for the owner to read).
   String archiveDir(String stamp) =>

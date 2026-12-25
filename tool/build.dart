@@ -22,7 +22,10 @@ Utilisation :
          du propriétaire.
   --build=<n>  numéro de build (entier croissant) : prépare aussi une
          version signée dans build/release-<mode>, pour
-         « verroudns update ». La clé du build final est demandée.''';
+         « verroudns update ». La clé du build final est demandée.
+         Sans lui, un build final ne peut pas servir de mise à jour.
+
+  Un build final exige un dépôt sans modification non commitée.''';
 
 Future<void> main(List<String> args) async {
   exitCode = await _build(args);
@@ -62,7 +65,27 @@ Future<int> _build(List<String> args) async {
     return 1;
   }
 
+  if (!dev && buildNumber == null) {
+    stderr.writeln(
+      'Attention : sans --build=<n>, ce build a le numéro 0. Il peut servir '
+      'à une première installation, jamais à une mise à jour.',
+    );
+  }
+
   final root = File.fromUri(Platform.script).parent.parent.path;
+  final commit = await _git(root, ['rev-parse', '--short', 'HEAD']);
+  final changes = await _git(root, ['status', '--porcelain']);
+  final source = commit == null
+      ? 'inconnu'
+      : '$commit${changes == '' ? '' : ' + modifications non commitées'}';
+  if (!dev && (commit == null || changes != '')) {
+    stderr.writeln(
+      'Build final refusé : le dépôt doit être sans modification non '
+      'commitée, pour savoir ce qui est installé (commit : $source).',
+    );
+    return 1;
+  }
+  stdout.writeln('Commit : $source');
   final ext = Platform.isWindows ? '.exe' : '';
   final output = [
     root,
@@ -130,6 +153,16 @@ Future<int> _build(List<String> args) async {
     ..writeln(line)
     ..writeln('OK : $output');
   return 0;
+}
+
+/// Output of a git command, `null` when it fails (no git, no repository).
+Future<String?> _git(String root, List<String> args) async {
+  try {
+    final result = await Process.run('git', args, workingDirectory: root);
+    return result.exitCode == 0 ? (result.stdout as String).trim() : null;
+  } on ProcessException {
+    return null;
+  }
 }
 
 /// The system test (decision 012), next to the development binary.

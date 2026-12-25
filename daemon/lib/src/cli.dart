@@ -53,8 +53,10 @@ Installation (Windows en administrateur, macOS avec sudo) :
 
 Client (le moteur doit tourner) :
   status                État du moteur.
-  setup                 Configure la clé API NextDNS (lue dans la variable
-                        NEXTDNS_API_KEY, sinon demandée).
+  vpn show              Le VPN autorisé (« Mon VPN ») et les choix possibles.
+  vpn set <id>          Autorise un autre VPN (« none » : aucun) : tout de
+                        suite sans verrou, après 24 h sous verrou.
+  vpn cancel            Annule le changement de VPN en attente.
   template list         Modèles de blocs.
   block list            Liste des blocs.
   block show <id>       Détail d’un bloc.
@@ -84,17 +86,16 @@ Autres :
 Durées : 30s, 10m, 2h, 1d. Dates : ISO 8601 avec fuseau, par exemple
 2026-12-02T18:30:00+01:00. Jours : mon tue wed thu fri sat sun, en listes
 (sat,sun) ou en intervalles (mon-fri). Sans --range, un bloc est toujours
-actif. La sortie de secours et le mode secours se font dans l’application.''';
+actif. La sortie de secours se fait dans l’application.''';
 
 /// Entry point of the `verroudns` executable. Returns the process exit code.
 ///
-/// [environment] and [readLine] are injectable for tests.
+/// [environment] is injectable for tests.
 Future<int> runCli(
   List<String> args, {
   required StringSink out,
   required StringSink err,
   Map<String, String>? environment,
-  String? Function()? readLine,
 }) async {
   final ArgResults results;
   try {
@@ -166,9 +167,16 @@ Future<int> runCli(
       err.writeln('« update » : un seul dossier.');
       return exitUsage;
     }
+    final int port;
+    try {
+      port = _port(results.option('port'));
+    } on FormatException catch (e) {
+      err.writeln(e.message);
+      return exitUsage;
+    }
     return await updateCommand(
       paths: paths,
-      port: _port(results.option('port')),
+      port: port,
       source: rest.isEmpty ? null : rest.single,
       cancel: command.flag('cancel'),
       out: out,
@@ -234,7 +242,7 @@ Future<int> runCli(
     }
     final client = ApiClient(port: port, token: token);
     try {
-      return await _Commands(client, out, env, readLine).run(command);
+      return await _Commands(client, out).run(command);
     } finally {
       client.close();
     }
@@ -331,7 +339,6 @@ ArgParser _parser() {
     ..addCommand('help')
     ..addCommand('version')
     ..addCommand('status')
-    ..addCommand('setup')
     ..addCommand('install')
     ..addCommand('guardian')
     ..addCommand('uninstall', ArgParser()..addFlag('force', negatable: false))
@@ -346,6 +353,10 @@ ArgParser _parser() {
         ..addOption('log-level'),
     );
   parser.addCommand('template').addCommand('list');
+  parser.addCommand('vpn')
+    ..addCommand('show')
+    ..addCommand('set')
+    ..addCommand('cancel');
   parser.addCommand('block')
     ..addCommand('list')
     ..addCommand('show')
@@ -398,19 +409,17 @@ ArgParser _parser() {
 }
 
 final class _Commands {
-  _Commands(this.client, this.out, this.env, this.readLine);
+  _Commands(this.client, this.out);
 
   final ApiClient client;
   final StringSink out;
-  final Map<String, String> env;
-  final String? Function()? readLine;
 
   Future<int> run(ArgResults command) async {
     switch (command.name) {
       case 'status':
         out.writeln(formatStatus(await client.status()));
-      case 'setup':
-        await _setup();
+      case 'vpn':
+        await _vpn(_sub(command, ['show', 'set', 'cancel']));
       case 'template':
         _sub(command, ['list']);
         for (final template in await client.templates()) {
@@ -426,21 +435,15 @@ final class _Commands {
     return 0;
   }
 
-  Future<void> _setup() async {
-    var key = env['NEXTDNS_API_KEY'];
-    if (key == null || key.trim().isEmpty) {
-      out.write('Clé API NextDNS (https://my.nextdns.io/account) : ');
-      key = (readLine ?? _readHidden)();
-    }
-    if (key == null || key.trim().isEmpty) {
-      throw const FormatException('aucune clé API fournie');
-    }
-    final status = await client.setup(key.trim());
-    out
-      ..writeln('Clé API acceptée et enregistrée par le moteur.')
-      ..writeln(
-        'Profil NextDNS : ${status.profileId ?? '(création en cours)'}',
-      );
+  Future<void> _vpn(ArgResults sub) async {
+    final view = switch (sub.name) {
+      'set' => await client.setVpn(
+        SetVpnRequest(_single(sub, 'un VPN (« verroudns vpn show »)')),
+      ),
+      'cancel' => await client.cancelVpnChange(),
+      _ => await client.vpn(),
+    };
+    out.writeln(formatVpn(view));
   }
 
   Future<void> _block(ArgResults sub) async {
@@ -609,30 +612,12 @@ final class _Commands {
     return sub;
   }
 
-  static String _id(ArgResults sub) {
+  static String _id(ArgResults sub) => _single(sub, 'un identifiant de bloc');
+
+  static String _single(ArgResults sub, String what) {
     if (sub.rest.length != 1) {
-      throw FormatException(
-        '« ${sub.name} » attend exactement un identifiant de bloc',
-      );
+      throw FormatException('« ${sub.name} » attend exactement $what');
     }
     return sub.rest.single;
-  }
-
-  static String? _readHidden() {
-    try {
-      stdin.echoMode = false;
-    } on Object {
-      // Not a terminal: read normally.
-    }
-    try {
-      return stdin.readLineSync();
-    } finally {
-      try {
-        stdin.echoMode = true;
-      } on Object {
-        // Not a terminal.
-      }
-      stdout.writeln();
-    }
   }
 }

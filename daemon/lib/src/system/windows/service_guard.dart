@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:verroudns_core/verroudns_core.dart';
+import 'package:verroudns_daemon/src/system/binary_files.dart';
 import 'package:verroudns_daemon/src/system/file_hash.dart';
 import 'package:verroudns_daemon/src/system/uninstall_marker.dart';
 import 'package:verroudns_daemon/src/system/windows/windows_api.dart';
@@ -184,12 +185,7 @@ final class ServiceGuard {
   }
 
   Future<void> _replace(File target, File source) async {
-    if (target.existsSync()) {
-      final stamp = DateTime.now().toUtc().millisecondsSinceEpoch;
-      await target.rename('${target.path}.replaced-$stamp');
-    }
-    await target.parent.create(recursive: true);
-    await source.copy(target.path);
+    await replaceBinary(source, target, keepAside: true);
     _log(
       'Gardien : fichier remplacé ou absent, remis en place : '
       '${target.path}',
@@ -203,8 +199,7 @@ final class ServiceGuard {
     if (!source.existsSync()) {
       throw StateError('copie de secours absente : $from');
     }
-    await target.parent.create(recursive: true);
-    await source.copy(to);
+    await replaceBinary(source, target);
     _log('Gardien : fichier remis en place : $to');
   }
 

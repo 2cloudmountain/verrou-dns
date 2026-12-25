@@ -26,12 +26,16 @@ import 'package:verroudns_core/verroudns_core.dart';
 /// block's, PLAN §3.3): their chips have no delete button.
 class DomainEditor extends StatefulWidget {
   const DomainEditor({
+    required this.input,
     required this.domains,
     required this.onChanged,
     this.protectedDomains = const {},
     super.key,
   });
 
+  /// What is being typed: owned by the page, which refuses to save while
+  /// something is not added.
+  final TextEditingController input;
   final List<String> domains;
   final Set<String> protectedDomains;
   final void Function(List<String> domains) onChanged;
@@ -41,17 +45,10 @@ class DomainEditor extends StatefulWidget {
 }
 
 class _DomainEditorState extends State<DomainEditor> {
-  final _input = TextEditingController();
   String? _error;
 
-  @override
-  void dispose() {
-    _input.dispose();
-    super.dispose();
-  }
-
   void _add() {
-    final parsed = parseDomains(_input.text);
+    final parsed = parseDomains(widget.input.text);
     final added = [
       for (final d in parsed.domains)
         if (!widget.domains.contains(d)) d,
@@ -61,7 +58,7 @@ class _DomainEditorState extends State<DomainEditor> {
           ? null
           : 'Pas un nom de domaine (exemple : youtube.com) : '
                 '${parsed.invalid.join(', ')}';
-      _input.text = parsed.invalid.join(' ');
+      widget.input.text = parsed.invalid.join(' ');
     });
     if (added.isNotEmpty) {
       widget.onChanged([...widget.domains, ...added]..sort());
@@ -76,7 +73,7 @@ class _DomainEditorState extends State<DomainEditor> {
       children: [
         if (widget.domains.isEmpty)
           Text(
-            'Aucun domaine.',
+            'Aucun domaine : ce bloc ne bloquera rien.',
             style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
           )
         else
@@ -110,13 +107,13 @@ class _DomainEditorState extends State<DomainEditor> {
             Expanded(
               child: TextField(
                 key: const ValueKey('domain-input'),
-                controller: _input,
+                controller: widget.input,
                 autocorrect: false,
                 enableSuggestions: false,
                 decoration: InputDecoration(
                   labelText: 'Ajouter des domaines',
                   hintText: 'exemple.com autre.org (séparés par des espaces)',
-                  errorText: _error,
+                  errorText: widget.input.text.isEmpty ? null : _error,
                   errorMaxLines: 3,
                 ),
                 onSubmitted: (_) => _add(),

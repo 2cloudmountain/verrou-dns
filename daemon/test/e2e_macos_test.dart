@@ -114,16 +114,6 @@ void main() {
         ]),
       );
     });
-
-    test('never writes the API key in the report or the evidence', () async {
-      await runner().run();
-
-      final all = [
-        for (final f in dir.listSync(recursive: true).whereType<File>())
-          f.readAsStringSync(),
-      ].join('\n');
-      expect(all, isNot(contains(macApiKey)));
-    });
   });
 
   group('refusals before any change', () {
@@ -133,13 +123,6 @@ void main() {
       expect(await runner().run(), E2eExit.refused);
       expect(mac.commands, isEmpty);
       expect(report(), contains('Droits root'));
-    });
-
-    test('a key that sudo dropped is refused, with the fix', () async {
-      mac.env.remove('NEXTDNS_API_KEY');
-
-      expect(await runner().run(), E2eExit.refused);
-      expect(report(), contains('--preserve-env=NEXTDNS_API_KEY'));
     });
 
     test('a NextDNS tool still installed is refused', () async {
@@ -224,6 +207,27 @@ void main() {
 
       expect(await runner().run(), E2eExit.failedRestored);
       expect(report(), contains('Retrait d’un domaine verrouillé refusé'));
+    });
+
+    test('an anti-bypass list with ATTENTION fails phase B', () async {
+      mac.faults.add('bypass-list-warning');
+
+      expect(await runner().run(), E2eExit.failedRestored);
+      expect(report(), contains('Liste anti-contournement chargée'));
+    });
+
+    test('system lookup outage fails phase C', () async {
+      mac.faults.add('system-outage');
+
+      expect(await runner().run(), E2eExit.failedRestored);
+      expect(report(), contains('example.org bloqué par le résolveur'));
+    });
+
+    test('an archive containing api_key fails phase F1', () async {
+      mac.faults.add('archive-leaks-api-key');
+
+      expect(await runner().run(), E2eExit.failedRestored);
+      expect(report(), contains('Archive créée, sans clé API'));
     });
   });
 

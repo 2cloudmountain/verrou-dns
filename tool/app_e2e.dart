@@ -9,9 +9,6 @@
 // changed on the system, and the dev data folder is not touched. Do not use
 // the mouse or keyboard while it runs (about 6 min).
 //
-// NEXTDNS_API_KEY (optional): also checks saving the key (D1). The dev
-// engine then uses the NextDNS profile "VerrouDNS-dev", like `setup`.
-//
 // Report: build/app-e2e/DERNIER.txt (and moteur.log for the engine).
 import 'dart:convert';
 import 'dart:io';
@@ -70,14 +67,8 @@ Future<int> _run(List<String> args) async {
     return 1;
   }
 
-  final hasKey = (Platform.environment['NEXTDNS_API_KEY'] ?? '').isNotEmpty;
   stdout
     ..writeln('\n=== Essai de l’app ($device) ===')
-    ..writeln(
-      hasKey
-          ? 'Clé NextDNS : fournie (NEXTDNS_API_KEY), D1 complet.'
-          : 'Clé NextDNS : absente, l’enregistrement de la clé est sauté.',
-    )
     ..writeln(
       'Une fenêtre VerrouDNS va s’ouvrir : ne pas toucher à la souris ni au '
       'clavier pendant l’essai (environ 6 min).\n',

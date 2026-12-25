@@ -2,9 +2,8 @@
 # (decision 017). Installs, attacks and uninstalls the dev build for real:
 # never point this at a self-hosted runner, nor at a real Mac.
 #
-# Manual only: in a private repository a macOS minute counts ten times
-# (one run of every job ≈ 60 min of runner time ≈ 600 min of quota): pick
-# only the scenarios you need. This is the project's macOS test bench: a VM
+# Manual only: macOS runners are scarce and a full run takes about an hour:
+# pick only the scenarios you need. This is the project's macOS test bench: a VM
 # on a Mac that runs VerrouDNS has no DNS (its pf rules also filter the VM's
 # traffic), so system tests run on disposable runners.
 name: e2e-macos
@@ -19,67 +18,63 @@ on:
       scenario:
         description: >-
           all, or a comma-separated list of run, bypass, options,
-          coupure, update-from-main
+          filtrage, coupure, update, update-from-main
         default: all
 
 permissions:
   contents: read
-  actions: read
+
+env:
+  # The same everywhere, and for the final build.
+  FLUTTER_VERSION: '3.50.4'
 
 concurrency:
-  group: e2e-macos-${{ github.ref }}
+  group: e2e-macos-${{ github.ref }}-${{ inputs.scenario || 'all' }}
   cancel-in-progress: false
 
 jobs:
+  # Picks the scenarios on Linux: macOS machines are scarce, a scenario that
+  # is not wanted must not wait for one (runs cancelled on 2026-12-22).
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      commands: ${{ steps.pick.outputs.commands }}
+    steps:
+      - id: pick
+        env:
+          WANT: ${{ inputs.scenario || 'all' }}
+        run: |
+          echo "commands=$(jq -cn --arg want "$WANT" '
+            ($want | gsub(" "; "") | split(",")) as $w
+            | ["run", "bypass", "options", "filtrage", "coupure"]
+            | map(select(. as $c | $w | any(. == "all" or . == $c)))
+          ')" >> "$GITHUB_OUTPUT"
+
   e2e:
+    needs: plan
+    if: needs.plan.outputs.commands != '[]'
     strategy:
       fail-fast: false
       matrix:
-        command: [run, bypass, options, coupure]
+        command: ${{ fromJSON(needs.plan.outputs.commands) }}
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
-      - name: Skip when not selected
-        id: pick
-        run: |
-          want='${{ inputs.scenario || 'all' }}'
-          case ",${want// /}," in
-            ,all,|*,${{ matrix.command }},*) echo "go=true" >> "$GITHUB_OUTPUT" ;;
-          esac
-
-      # Every system test of the repository shares the NextDNS profile
-      # VerrouDNS-dev: a Windows run at the same time rewrites its denylist
-      # and both fail (seen on 2026-12-20, decision 021). Refuse to start.
-      - name: No e2e-windows run at the same time
-        if: steps.pick.outputs.go == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          busy=$(gh run list -R "$GITHUB_REPOSITORY" --workflow e2e-windows.yml \
-            --json status -q '[.[] | select(.status != "completed")] | length')
-          if [ "$busy" != "0" ]; then
-            echo "::error::e2e-windows is running ($busy run(s)): same NextDNS profile, try again once it is done."
-            exit 1
-          fi
-
       - uses: actions/checkout@v4
-        if: steps.pick.outputs.go == 'true'
 
-      - uses: subosito/flutter-action@v2
-        if: steps.pick.outputs.go == 'true'
+      - uses: subosito/flutter-action@1508160852fb97248640997f7cfb38da241df0ba # v2.9.1
         with:
           channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
       - name: Dependencies and dev build
-        if: steps.pick.outputs.go == 'true'
         run: |
-          flutter pub get
+          flutter pub get --enforce-lockfile
           dart run tool/build.dart dev
           brew install yt-dlp || echo "yt-dlp missing: M-9 only checks name resolution"
 
       - name: Machine before the test
-        if: steps.pick.outputs.go == 'true'
         run: |
           sw_vers
           networksetup -listallnetworkservices
@@ -91,19 +86,16 @@ jobs:
         # Shorter than the job: when the scenario hangs, the steps below
         # (network state, evidence upload) still run.
         timeout-minutes: 45
-        if: steps.pick.outputs.go == 'true'
-        env:
-          NEXTDNS_API_KEY: ${{ secrets.NEXTDNS_API_KEY }}
         run: |
           set +e
-          sudo --preserve-env=NEXTDNS_API_KEY,GITHUB_ACTIONS \
+          sudo --preserve-env=GITHUB_ACTIONS \
             ./build/verroudns-e2e ${{ matrix.command }}
           code=$?
           echo "verroudns-e2e exit code: $code"
           exit $code
 
       - name: Network state after the test
-        if: always() && steps.pick.outputs.go == 'true'
+        if: always()
         run: |
           networksetup -listallnetworkservices | tail -n +2 | while read -r s; do
             echo "$s : $(networksetup -getdnsservers "$s" | tr '\n' ' ')"
@@ -115,42 +107,90 @@ jobs:
           sudo chown -R "$(id -u)" build/e2e 2>/dev/null || true
 
       - uses: actions/upload-artifact@v4
-        if: always() && steps.pick.outputs.go == 'true'
+        if: always()
         with:
           name: e2e-macos-${{ matrix.command }}
           path: build/e2e
           if-no-files-found: warn
 
-  # Update from the delivered V1 (`main`, state schema 1) to this branch
-  # under a lock: same scenario as the Windows job (update-from-main.ps1).
+  # Locked update between builds of this branch (decision 018): delay,
+  # cancel, downgrade refused, broken release put back, kill switch.
+  update:
+    if: >-
+      ${{ (inputs.scenario || 'all') == 'all' ||
+      contains(format(',{0},', inputs.scenario), ',update,') }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@1508160852fb97248640997f7cfb38da241df0ba # v2.9.1
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: update-e2e.sh
+        timeout-minutes: 30
+        run: sudo env PATH="$PATH" GITHUB_ACTIONS=true .github/ci/update-e2e.sh
+
+      - name: Engine logs
+        if: always()
+        run: |
+          sudo mkdir -p build/e2e
+          sudo cp -R "/Library/Application Support/VerrouDNS-dev"*/logs build/e2e/ 2>/dev/null || true
+          sudo chown -R "$(id -u)" build/e2e 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-macos-update
+          path: build/e2e
+          if-no-files-found: warn
+
+  # Update from the delivered V1 (`main`, NextDNS) to this branch under a
+  # lock, failed then successful: same scenario as the Windows job
+  # (update-from-main.ps1). Only these two jobs use NextDNS, with the same
+  # profile: one at a time.
   update-from-main:
     if: >-
       ${{ (inputs.scenario || 'all') == 'all' ||
       contains(format(',{0},', inputs.scenario), ',update-from-main,') }}
     runs-on: macos-latest
     timeout-minutes: 45
+    concurrency:
+      group: nextdns-profile
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/checkout@v4
         with:
-          ref: main
+          # The last version with NextDNS: `main` changes once this one is
+          # merged. Remove this job with the secret NEXTDNS_API_KEY.
+          ref: af41fdcc04f32df10baded93904d9ca4c579fe9f
           path: main-src
 
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@1508160852fb97248640997f7cfb38da241df0ba # v2.9.1
         with:
           channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
       - name: Dependencies of both checkouts
         run: |
-          flutter pub get
+          flutter pub get --enforce-lockfile
           (cd main-src && flutter pub get)
 
       - name: update-from-main.sh
         timeout-minutes: 35
+        env:
+          NEXTDNS_API_KEY: ${{ secrets.NEXTDNS_API_KEY }}
         run: |
-          sudo env PATH="$PATH" GITHUB_ACTIONS=true MAIN_SRC="$PWD/main-src" \
+          sudo --preserve-env=NEXTDNS_API_KEY env PATH="$PATH" GITHUB_ACTIONS=true MAIN_SRC="$PWD/main-src" \
             .github/ci/update-from-main.sh
 
       - name: Engine logs

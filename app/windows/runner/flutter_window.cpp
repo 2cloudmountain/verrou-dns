@@ -98,6 +98,14 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_GETMINMAXINFO: {
+      // Every dialog fits in it (logical pixels, scaled to the monitor).
+      const int dpi = static_cast<int>(::GetDpiForWindow(hwnd));
+      auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
+      info->ptMinTrackSize.x = ::MulDiv(660, dpi, 96);
+      info->ptMinTrackSize.y = ::MulDiv(520, dpi, 96);
+      return 0;
+    }
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;

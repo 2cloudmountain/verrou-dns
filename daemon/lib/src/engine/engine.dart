@@ -1,33 +1,23 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:verroudns_core/verroudns_core.dart';
-import 'package:verroudns_daemon/src/dns/doh_endpoint.dart';
+import 'package:verroudns_daemon/src/assets/assets.dart';
+import 'package:verroudns_daemon/src/bypass/bypass_list_manager.dart';
+import 'package:verroudns_daemon/src/bypass/bypass_list_store.dart';
 import 'package:verroudns_daemon/src/engine/block_service.dart';
 import 'package:verroudns_daemon/src/engine/challenge_manager.dart';
 import 'package:verroudns_daemon/src/engine/dns_control.dart';
 import 'package:verroudns_daemon/src/engine/health.dart';
-import 'package:verroudns_daemon/src/engine/nextdns_gateway.dart';
-import 'package:verroudns_daemon/src/storage/bootstrap_store.dart';
 import 'package:verroudns_daemon/src/storage/degraded_store.dart';
 import 'package:verroudns_daemon/src/storage/engine_config.dart';
-import 'package:verroudns_daemon/src/storage/secret_store.dart';
 import 'package:verroudns_daemon/src/storage/state_store.dart';
 import 'package:verroudns_daemon/src/system/system_adapter.dart';
 import 'package:verroudns_daemon/src/update/update_manager.dart';
 
-/// A request the engine cannot serve right now (NextDNS unreachable during
-/// setup...). The API answers 503.
-final class EngineUnavailableException implements Exception {
-  EngineUnavailableException(this.error);
-
-  final ApiError error;
-
-  @override
-  String toString() => 'EngineUnavailableException($error)';
-}
-
-/// The degraded mode (decision 009 §7): the state is unreadable, the engine
-/// runs read-only on the last known NextDNS profile.
+/// The degraded mode (decision 009 §7, decision 024 D8): the state and its
+/// copy are unreadable. The engine is read-only and nothing resolves; the
+/// uninstallation is possible after a delay of trusted time.
 final class DegradedMode {
   DegradedMode({required this.store, this.since});
 
@@ -43,13 +33,13 @@ final class DegradedMode {
 typedef Uninstaller = Future<void> Function(void Function(String) log);
 
 /// The engine: the only authority (PLAN §2.1). It owns the state, applies
-/// the lock rules of `core`, keeps the NextDNS profile and the local DNS in
-/// line with the blocks, watches the health of NextDNS and runs the
-/// challenges (decision 006).
+/// the lock rules of `core`, keeps the filters of the local DNS in line with
+/// the blocks, watches the DNS servers and runs the challenges (decision
+/// 006, decision 024).
 ///
 /// Every change of the state goes through one queue, so writes never
-/// interleave. Loops run only after [start]; tests drive [refresh],
-/// [healthTick] and [reconcile] directly.
+/// interleave. Loops run only after [start]; tests drive [refresh]
+/// and [healthTick] directly.
 final class Engine {
   Engine({
     required EngineState initialState,
@@ -57,45 +47,37 @@ final class Engine {
     required this.clock,
     required this.monotonic,
     required this.system,
-    required this.nextDns,
     required this.dns,
-    required this.secrets,
     required this.config,
     required this.blocks,
     required this.challenges,
-    this.bootstrapStore,
     this.killSwitch,
-    this.profileStore,
     this.degraded,
     this.uninstaller,
     this.updates,
     this.trustedTimeProbe,
+    this.bypassList,
+    this.nextDnsFiles = const [],
     this.zone = const SystemTimeZone(),
     this.passwordIterations = ExitPassword.defaultIterations,
     void Function(String message)? log,
   }) : _state = initialState,
        _log = log ?? _noLog,
-       health = HealthMonitor(clock: monotonic, timings: config.timings);
+       health = HealthMonitor(clock: monotonic);
 
   final StateStore store;
   final TrustedClock clock;
   final MonotonicClock monotonic;
   final SystemAdapter system;
-  final NextDnsGateway nextDns;
   final DnsControl dns;
-  final SecretStore secrets;
   final EngineConfig config;
   final BlockService blocks;
   final ChallengeManager challenges;
-  final BootstrapStore? bootstrapStore;
 
   /// Development kill switch, `null` in final builds (PLAN §7).
   final KillSwitch? killSwitch;
 
-  /// `profile.json`, kept in line with the state (decision 009 §7).
-  final ProfileStore? profileStore;
-
-  /// Non-null when the state is unreadable: read-only, no reconciliation.
+  /// Non-null when the state is lost: read-only, nothing resolves.
   final DegradedMode? degraded;
 
   /// `null` when the engine is not installed (`run --dry-run`).
@@ -105,11 +87,19 @@ final class Engine {
   final UpdateManager? updates;
 
   /// Asks a trusted source for the time (it feeds [clock] itself), used on
-  /// each health tick while the engine has no trusted time. Needed in the
-  /// degraded mode without a known profile: the DNS then never reaches
-  /// NextDNS, so no answer brings the time, and the uninstallation delay
-  /// would never elapse (decision 015, F4).
+  /// each health tick while the engine has no trusted time, and all along
+  /// the degraded mode: no query is forwarded then, so nothing else brings
+  /// the time, and the uninstallation delay would never elapse (decision
+  /// 015, F4), or stop with the monotonic clock while the Mac sleeps.
   final Future<void> Function()? trustedTimeProbe;
+
+  /// The downloaded anti-bypass list (decision 024), `null` in tests that do
+  /// not need it.
+  final BypassListManager? bypassList;
+
+  /// Files of the versions with NextDNS, its API key included: erased once
+  /// no update can be undone any more (decision 024, D10).
+  final List<File> nextDnsFiles;
   final TimeZoneResolver zone;
 
   /// PBKDF2 iterations of new exit passwords (tests use few).
@@ -126,6 +116,10 @@ final class Engine {
   /// around the failure count.
   Future<void> _passwordTail = Future<void>.value();
   Set<String>? _lastLockedInForce;
+  bool _filtersLoaded = false;
+
+  /// What the bypass filter in place was made of.
+  (BypassList?, String?)? _bypassFilterKey;
 
   bool _started = false;
   bool _closed = false;
@@ -138,36 +132,44 @@ final class Engine {
   /// confirmation would see the new `pending.json` (CI, 2026-12-16).
   bool _updateStartupDone = false;
   Timer? _healthTimer;
-  Timer? _syncTimer;
   Timer? _refreshTimer;
   Timer? _countdownTimer;
 
-  Future<void>? _syncLoop;
-  bool _syncAgain = false;
-  Map<String, bool>? _lastDesired;
-  DateTime? _lastSyncAt;
-  String? _lastSyncError;
+  Set<String>? _lastBlocked;
   String? _systemError;
-  String? _listenerError;
-  String? _fallbackUpstream;
+
+  /// Problems of the local servers (DNS, API), by name.
+  final _listenerErrors = <String, String>{};
+  String? _lastCopyError;
   String? _lastStatusKey;
-  Duration? _lastDohProbe;
-  Duration? _lastBootstrapRefresh;
+  Duration? _lastDnsProbe;
   Duration? _lastTrustedTimePersist;
-  Map<String, List<String>> _bootstrap = {};
 
   EngineTimings get _timings => config.timings;
 
   EvaluationTime get _time => EvaluationTime.of(clock, zone: zone);
 
+  /// Trusted time for what a suspended lock allows: unknown when it may be
+  /// late, so that every lock is then in force (fail-closed). The filters
+  /// and the end of the locks keep [_time]: late, they only last longer.
+  DateTime? get _ruleNow => clock.mayBeLate ? null : clock.trustedNow;
+
+  EvaluationTime get _ruleTime => EvaluationTime(
+    trustedNow: _ruleNow,
+    bestEffortNow: clock.bestEffortNow,
+    zone: zone,
+  );
+
   /// The current state, expired locks removed and due scheduled starts
   /// applied.
-  EngineState get state => blocks.settle(_state, _time);
+  EngineState get state => _settled();
+
+  EngineState _settled() => blocks.settle(_state, _time, late: clock.mayBeLate);
 
   /// Ids of the blocks whose lock is in force now (decision 020).
   Iterable<String> _lockedInForce(EngineState current) => [
     for (final b in current.blocks)
-      if (isLockInForce(b, clock.trustedNow)) b.id,
+      if (isLockInForce(b, _ruleNow)) b.id,
   ];
 
   /// `state.changed` and `countdown.tick` events, for the WebSocket.
@@ -176,10 +178,10 @@ final class Engine {
   /// Completes when the engine stopped (kill switch or [stop]).
   Future<void> get done => _done.future;
 
-  /// Feeds the health monitor with every NextDNS DoH result (wired to
-  /// `ResolverDnsControl.onNextDnsResult`).
-  void onNextDnsResult({required bool ok}) =>
-      ok ? health.recordDohSuccess() : health.recordDohFailure();
+  /// Feeds the health monitor with every DoH result (wired to
+  /// `ResolverDnsControl.onResult`).
+  void onDnsResult({required bool ok}) =>
+      ok ? health.recordSuccess() : health.recordFailure();
 
   bool get isDegraded => degraded != null;
 
@@ -190,40 +192,48 @@ final class Engine {
   /// binary (locked update applied).
   bool get restartRequested => _restartRequested;
 
-  /// How the engine filters now (decision 006, §4).
-  EngineMode get mode {
-    if (isDegraded) return EngineMode.degraded;
-    if (health.fallbackActive) return EngineMode.fallback;
-    if (!nextDns.hasApiKey || _state.nextDnsProfileId == null) {
-      return EngineMode.notConfigured;
-    }
-    if (health.apiAccessLost) return EngineMode.apiAccessLost;
-    return EngineMode.normal;
-  }
+  /// How the engine filters now.
+  EngineMode get mode => isDegraded ? EngineMode.degraded : EngineMode.normal;
 
   // --- Lifecycle ------------------------------------------------------------
 
-  /// Loads the API key and bootstrap addresses, applies the system settings,
-  /// then starts the loops.
+  /// Reads the saved anti-bypass list and puts the filters in place. Called
+  /// before the DNS server opens, so that no query is answered unfiltered
+  /// at startup; [start] does it otherwise.
+  void loadFilters() {
+    if (_filtersLoaded) return;
+    _filtersLoaded = true;
+    bypassList
+      ?..load()
+      ..onChanged = _onBypassListChanged;
+    final time = _time;
+    final current = _settled();
+    final blocked = _localFilter(current, time);
+    _lastBlocked = blocked;
+    dns.setLocalFilter(blocked);
+    _applyBypassFilter(current);
+  }
+
+  void _onBypassListChanged() {
+    if (_closed) return;
+    refresh();
+    _emitIfStatusChanged();
+  }
+
+  /// Applies the system settings, then starts the loops.
   Future<void> start() async {
+    loadFilters();
     _started = true;
-    nextDns.useApiKey(await secrets.readApiKey());
-    _bootstrap = bootstrapStore?.load() ?? {};
-    _useBootstrap();
     if (isDegraded) {
       _log(
-        'MODE DÉGRADÉ : état illisible. Le DNS vise le dernier profil NextDNS '
-        'connu (${_state.nextDnsProfileId ?? 'aucun : tout en SERVFAIL'}), '
-        'sans réconciliation ; API en lecture seule.',
+        'MODE DÉGRADÉ : état et copie de secours perdus. Plus aucune '
+        'résolution (SERVFAIL), API en lecture seule, désinstallation '
+        'possible après le délai de sécurité.',
       );
     } else {
-      dns.setNextDnsProfile(_state.nextDnsProfileId);
-      await _rememberProfile(_state.nextDnsProfileId);
+      await _syncStateCopy();
     }
-    _log(
-      'Moteur démarré (${system.label}, ${_state.blocks.length} bloc(s), '
-      'clé API : ${nextDns.hasApiKey ? 'oui' : 'non'}).',
-    );
+    _log('Moteur démarré (${system.label}, ${_state.blocks.length} bloc(s)).');
     await healthTick();
     if (_closed) return;
     refresh();
@@ -231,38 +241,37 @@ final class Engine {
       _timings.healthInterval,
       (_) => unawaited(_guard('santé', healthTick)),
     );
-    _syncTimer = Timer.periodic(
-      _timings.reconcileInterval,
-      (_) => unawaited(_guard('réconciliation', reconcile)),
-    );
-    unawaited(_guard('réconciliation', reconcile));
   }
 
   /// Stops the loops and closes the connections. The state stays on disk.
   Future<void> stop() async {
     if (_closed) return;
     _closed = true;
-    for (final timer in [
-      _healthTimer,
-      _syncTimer,
-      _refreshTimer,
-      _countdownTimer,
-    ]) {
+    for (final timer in [_healthTimer, _refreshTimer, _countdownTimer]) {
       timer?.cancel();
     }
-    await _syncLoop;
+    bypassList?.close();
+    // A write in progress must not outlive the engine; bounded, a stop must
+    // never hang.
+    await bypassList?.idle.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () {},
+    );
     await _queue;
-    nextDns.close();
     await dns.close();
     await _events.close();
     if (!_done.isCompleted) _done.complete();
   }
 
-  /// The local DNS server could not take its port (`null`: it did). Shown
-  /// with the system errors of the status.
-  void reportListenerError(String? error) {
-    if (error == _listenerError) return;
-    _listenerError = error;
+  /// The local server [listener] (DNS, API) does not listen (`null`: it
+  /// does). Shown with the system errors of the status.
+  void reportListenerError(String listener, String? error) {
+    if (error == _listenerErrors[listener]) return;
+    if (error == null) {
+      _listenerErrors.remove(listener);
+    } else {
+      _listenerErrors[listener] = error;
+    }
     _emitIfStatusChanged();
   }
 
@@ -272,26 +281,20 @@ final class Engine {
     final time = _time;
     final now = time.bestEffortNow;
     final current = state;
-    final failing = health.dohFailingFor;
-    final remaining = health.fallbackRemaining;
+    final failing = health.failingFor;
     return EngineStatus(
       version: kVerrouVersion,
       buildMode: kBuildModeLabel,
       mode: mode,
       now: now,
       trustedTime: time.trustedNow,
-      profileId: current.nextDnsProfileId,
-      nextDnsReachable: health.dohReachable,
-      nextDnsFailingSince: failing == null ? null : now.subtract(failing),
-      lastSyncAt: _lastSyncAt,
-      lastSyncError: _lastSyncError,
-      fallbackAvailable: health.fallbackAvailable && !isDegraded,
-      fallbackActiveUntil: remaining == null ? null : now.add(remaining),
-      fallbackUpstream: health.fallbackActive ? _fallbackUpstream : null,
+      dnsReachable: health.reachable,
+      dnsFailingSince: failing == null ? null : now.subtract(failing),
       systemAdapter: system.label,
       systemError: [
         ?_systemError,
-        ?_listenerError,
+        ..._listenerErrors.values,
+        ?store.copyError,
         ?system.warning,
       ].join(' ; ').nullIfEmpty,
       blockCount: current.blocks.length,
@@ -305,6 +308,8 @@ final class Engine {
       // ignore: avoid_redundant_argument_values
       build: kVerrouBuild,
       pendingUpdate: _pendingUpdate(),
+      bypassList: bypassList?.status,
+      dnsServer: isDegraded ? null : dns.upstreamLabel,
     );
   }
 
@@ -330,7 +335,7 @@ final class Engine {
     block: block,
     active: isBlockActive(block, time),
     nextTransitionAt: nextBlockTransition(block, time),
-    lockInForce: isLockInForce(block, time.trustedNow),
+    lockInForce: isLockInForce(block, _ruleNow),
     lockPhaseChangeAt: nextLockPhaseChange(block, time.trustedNow),
     upcoming: upcomingTransitions(block, time),
   );
@@ -409,21 +414,71 @@ final class Engine {
     return _view(block, _time);
   }
 
+  // --- « Mon VPN » (decision 024) -----------------------------------------
+
+  VpnView vpnView() {
+    final current = state;
+    final change = current.vpnChange;
+    return VpnView(
+      // Degraded: the choice is unknown and none is allowed.
+      current: VpnChoice.of(isDegraded ? kNoVpnId : current.vpnId),
+      pending: change == null
+          ? null
+          : PendingVpnView(
+              vpn: VpnChoice.of(change.vpnId),
+              requestedAt: change.requestedAt,
+              readyAt: vpnChangeReadyAt(current),
+            ),
+      choices: [
+        VpnChoice.of(kNoVpnId),
+        for (final vpn in kKnownVpns) VpnChoice.of(vpn.id),
+      ],
+    );
+  }
+
+  /// Allows another VPN: at once, or after the delay while a lock is in
+  /// force (rules of `core`).
+  Future<VpnView> setVpn(SetVpnRequest request) async {
+    final after = await _mutate((s, t) {
+      final next = blocks.setVpn(s, request.vpnId, t);
+      return (next, next);
+    });
+    final change = after.vpnChange;
+    _log(
+      change == null
+          ? 'VPN autorisé : ${vpnName(after.vpnId)}.'
+          : 'Changement de VPN demandé sous verrou : '
+                '${vpnName(change.vpnId)} (effet : '
+                '${vpnChangeReadyAt(after) ?? 'délai lancé dès l’heure '
+                        'fiable'}).',
+    );
+    return vpnView();
+  }
+
+  /// Cancels the waiting change of VPN.
+  Future<VpnView> cancelVpnChange() async {
+    await _mutate((s, t) => (blocks.cancelVpn(s, t), null));
+    _log('Changement de VPN en attente annulé.');
+    return vpnView();
+  }
+
   static String _describeLock(Lock lock) => lock.isDuringSlots
       ? 'pendant les créneaux, gel ${formatLockDuration(lock.freezeBefore)}'
             '${lock.until == null ? '' : ', fin ${lock.until}'}'
       : 'jusqu’au ${lock.until}';
 
-  // --- Early exit and fallback ----------------------------------------------
+  // --- Early exit ----------------------------------------------
 
   /// Starts the early exit of block [id]: the third party's [password]
   /// first when the policy has one, then a text challenge, or directly the
   /// countdown, or the lock is lifted (password only).
   Future<ExitStarted> startExit(String id, {String? password}) async {
     _requireWritable();
-    final step = blocks.beginExit(_state, id, _time);
-    if (blocks.lockOf(_state, id, _time).exitPolicy.password != null) {
-      await _checkExitPassword(id, password);
+    await _askTimeIfLate();
+    final step = blocks.beginExit(state, id, _ruleTime);
+    final policy = blocks.lockOf(_state, id, _time).exitPolicy;
+    if (policy.password != null) {
+      await _checkExitPassword(id, password, policy);
     }
     switch (step) {
       case TextChallengeStep(:final length):
@@ -431,12 +486,16 @@ final class Engine {
         _log('Sortie de secours demandée : $id (défi de $length caractères).');
         return ExitChallengeStarted(challenges.imageOf(challenge));
       case CountdownStep():
-        final lock = await _mutate((s, t) => blocks.startCountdown(s, id, t));
+        final lock = await _mutate(
+          (s, t) => blocks.startCountdown(s, id, t, policy: policy),
+        );
         final endsAt = (lock.exitState as CountdownRunning).endsAt;
         _log('Compte à rebours de sortie lancé : $id, fin $endsAt.');
         return ExitCountdownStarted(endsAt);
       case LiftStep():
-        await _mutate((s, t) => (blocks.liftLock(s, id, t), null));
+        await _mutate(
+          (s, t) => (blocks.liftLock(s, id, t, policy: policy), null),
+        );
         _log('Sortie de secours : verrou levé par le mot de passe ($id).');
         return const ExitLockLifted();
     }
@@ -445,7 +504,11 @@ final class Engine {
   /// Checks the exit password of block [id]: one try at a time, failures
   /// counted in the state (5 free tries, then a doubling wait). The
   /// password is never logged.
-  Future<void> _checkExitPassword(String id, String? password) async {
+  Future<void> _checkExitPassword(
+    String id,
+    String? password,
+    ExitPolicy policy,
+  ) async {
     if (password == null || password.isEmpty) {
       throw RuleViolationException.single(
         ErrorCodes.exitPasswordRequired,
@@ -458,11 +521,12 @@ final class Engine {
     await previous;
     try {
       final lock = blocks.lockOf(_state, id, _time);
-      final refused = validatePasswordAttempt(lock, clock.trustedNow);
+      final refused = validatePasswordAttempt(lock, _ruleNow);
       if (refused.isNotEmpty) throw RuleViolationException(refused);
-      final ok = await lock.exitPolicy.password!.verify(password);
+      final ok = await policy.password!.verify(password);
       final after = await _mutate(
-        (s, t) => blocks.recordPasswordTry(s, id, t, success: ok),
+        (s, t) =>
+            blocks.recordPasswordTry(s, id, t, success: ok, policy: policy),
       );
       if (!ok) {
         _log(
@@ -484,30 +548,6 @@ final class Engine {
   Future<void> cancelExit(String id) async {
     await _mutate((s, t) => (blocks.cancelCountdown(s, id, t), 0));
     _log('Compte à rebours de sortie annulé : $id.');
-  }
-
-  /// Starts the fallback challenge (500 characters, 20 in dev builds), if
-  /// fallback is available.
-  Future<ExitStarted> startFallback() async {
-    _requireWritable();
-    if (!health.fallbackAvailable) {
-      throw RuleViolationException.single(
-        ErrorCodes.fallbackNotAvailable,
-        'Le mode secours n’est pas disponible : il faut que NextDNS soit '
-        'injoignable depuis au moins '
-        '${_minutes(_timings.dohFailureBeforeFallback)} et qu’Internet '
-        'reste joignable.',
-      );
-    }
-    final challenge = challenges.start(
-      const FallbackPurpose(),
-      ExitPolicyDefaults.fallbackChallengeLength,
-    );
-    _log(
-      'Mode secours demandé (défi de '
-      '${ExitPolicyDefaults.fallbackChallengeLength} caractères).',
-    );
-    return ExitChallengeStarted(challenges.imageOf(challenge));
   }
 
   /// Handles one WebSocket challenge event; returns the events for the
@@ -573,95 +613,7 @@ final class Engine {
           result: ChallengeResult.countdownStarted,
           countdownEndsAt: endsAt,
         );
-      case FallbackPurpose():
-        _requireWritable();
-        if (!health.fallbackAvailable) {
-          throw RuleViolationException.single(
-            ErrorCodes.fallbackNotAvailable,
-            'Le mode secours n’est plus disponible (NextDNS répond de '
-            'nouveau ?).',
-          );
-        }
-        await _activateFallback();
-        return ChallengePassedEvent(
-          sessionId: challenge.id,
-          result: ChallengeResult.fallbackActivated,
-        );
     }
-  }
-
-  Future<void> _activateFallback() async {
-    health.activateFallback();
-    _fallbackUpstream = await dns.useFallback(config.fallbackEndpoints);
-    _log(
-      'Mode secours activé pour ${_minutes(_timings.fallbackDuration)} '
-      '(amont : $_fallbackUpstream).',
-    );
-    refresh();
-    _emitState();
-  }
-
-  void _endFallback(String reason) {
-    if (!health.fallbackActive) return;
-    health.endFallback();
-    dns.leaveFallback();
-    _fallbackUpstream = null;
-    _log('Fin du mode secours : $reason.');
-  }
-
-  // --- Setup ------------------------------------------------------------
-
-  /// Checks [apiKey] with NextDNS, stores it, then reconciles (which creates
-  /// the dedicated profile).
-  Future<void> setup(String apiKey) async {
-    _requireWritable();
-    // Another key means another NextDNS account, whose dashboard the user
-    // controls: not while a lock is active, unless the current key no
-    // longer works (decision 015, F17).
-    final locked = _lockedInForce(state);
-    if (locked.isNotEmpty &&
-        mode != EngineMode.apiAccessLost &&
-        mode != EngineMode.notConfigured) {
-      throw RuleViolationException.single(
-        ErrorCodes.setupForbiddenByLock,
-        'Changement de clé NextDNS impossible tant qu’un bloc est verrouillé '
-        '(${locked.join(', ')}). Il reste possible si l’API refuse la clé '
-        'actuelle.',
-      );
-    }
-    final key = apiKey.trim();
-    if (key.isEmpty) {
-      throw RuleViolationException.single(
-        ErrorCodes.setupInvalidApiKey,
-        'La clé API est vide.',
-      );
-    }
-    if ((_bootstrap[NextDnsApiGateway.apiHost] ?? const []).isEmpty) {
-      await _refreshBootstrap();
-    }
-    try {
-      await nextDns.verifyKey(key);
-    } on NextDnsAccessDenied {
-      throw RuleViolationException.single(
-        ErrorCodes.setupInvalidApiKey,
-        'NextDNS refuse cette clé API.',
-      );
-    } on NextDnsException catch (e) {
-      throw EngineUnavailableException(
-        ApiError(
-          ErrorCodes.nextDnsUnreachable,
-          'API NextDNS injoignable ou en erreur (${e.message}) : réessayez '
-          'plus tard.',
-        ),
-      );
-    }
-    await secrets.writeApiKey(key);
-    nextDns.useApiKey(key);
-    health.resetApi();
-    _log('Clé API NextDNS enregistrée (${secrets.label}).');
-    await reconcile();
-    refresh();
-    _emitState();
   }
 
   // --- Uninstallation -----------------------------------------------------
@@ -683,12 +635,19 @@ final class Engine {
         'désinstaller.',
       );
     }
+    if (updates?.isApplying ?? false) {
+      throw RuleViolationException.single(
+        ErrorCodes.updateInProgress,
+        'Une mise à jour est en train de s’installer : réessayez dans une '
+        'minute.',
+      );
+    }
     final violations = validateUninstall(
       blocks: state.blocks,
       force: request.force,
       degraded: isDegraded,
       degradedSince: degraded?.since,
-      trustedNow: clock.trustedNow,
+      trustedNow: _ruleNow,
     );
     if (violations.isNotEmpty) throw RuleViolationException(violations);
     _uninstalling = true;
@@ -709,10 +668,19 @@ final class Engine {
     _uninstalling = true;
     _log('DÉSINSTALLATION ($reason) : restauration du système et retrait.');
     try {
+      // A run already started would put back what is about to be removed.
+      await _enforcing?.timeout(
+        const Duration(seconds: 30),
+        onTimeout: () => _log('Application système toujours en cours.'),
+      );
+      await bypassList?.pauseWrites();
+      await store.pauseCopy();
       await uninstaller!(_log);
     } on Object catch (e, stack) {
       _log('Désinstallation en échec, le moteur continue : $e\n$stack');
       _uninstalling = false;
+      bypassList?.resumeWrites();
+      store.resumeCopy();
       _emitState();
       return;
     }
@@ -726,7 +694,7 @@ final class Engine {
     degraded: isDegraded,
     uninstalling: _uninstalling,
     anyLocked: _lockedInForce(state).isNotEmpty,
-    trustedNow: clock.trustedNow,
+    trustedNow: _ruleNow,
   );
 
   UpdateManager _requireUpdates() {
@@ -741,14 +709,68 @@ final class Engine {
     return manager;
   }
 
-  /// Confirms the update this engine was started for, if any (decision
-  /// 018), then allows queued updates to be applied. Called once the
-  /// engine serves; returns the line to log, or `null`.
+  /// Confirms the update this engine was started for, if any (decision 018),
+  /// then allows queued updates to be applied. Called once the engine
+  /// serves; returns the line to log, or `null`.
+  ///
+  /// An update is confirmed only when this engine really filters (decision
+  /// 024, D9). Until then it is tried again in the background; without a
+  /// confirmation in time, the guardian puts the previous version back.
   Future<String?> confirmUpdateStartup() async {
     final manager = updates;
-    if (manager == null) return null;
+    if (manager == null) {
+      await _eraseNextDnsLeftovers();
+      return null;
+    }
+    if (isDegraded || !manager.awaitsConfirmation) {
+      return await _finishUpdateStartup(manager);
+    }
+    final missing = await _missingForConfirmation();
+    if (missing.isEmpty && !manager.confirmationExpired) {
+      return await _finishUpdateStartup(manager);
+    }
+    unawaited(_guard('validation de la mise à jour', _confirmWhenReady));
+    return missing.isEmpty
+        ? null
+        : 'Mise à jour pas encore validée : ${missing.join(' ; ')}.';
+  }
+
+  Future<void> _confirmWhenReady() async {
+    final manager = updates!;
+    while (!_closed && !_uninstalling) {
+      await Future<void>.delayed(_timings.updateCheckInterval);
+      if (_closed || _uninstalling) return;
+      final missing = await _missingForConfirmation();
+      if (_closed || _uninstalling) return;
+      // Checked last: the queries above take time, and the guardian may be
+      // putting the previous version back by now.
+      if (manager.confirmationExpired) {
+        _log(
+          'Mise à jour non validée à temps (${missing.join(' ; ')}) : le '
+          'gardien remet la version précédente.',
+        );
+        return;
+      }
+      if (missing.isNotEmpty) {
+        // The usual minute between two downloads would use up the time left.
+        if (bypassList?.list == null) bypassList?.tick(urgent: true);
+        continue;
+      }
+      final line = await _finishUpdateStartup(manager);
+      if (line != null) _log(line);
+      return;
+    }
+  }
+
+  Future<String?> _finishUpdateStartup(UpdateManager manager) async {
     try {
-      return await manager.confirmStartup(degraded: isDegraded);
+      final line = await manager.confirmStartup(degraded: isDegraded);
+      // As long as the guardian may put the previous version back, that
+      // version needs its key.
+      if (!manager.inProgress && !manager.rolledBack) {
+        await _eraseNextDnsLeftovers();
+      }
+      return line;
     } finally {
       _updateStartupDone = true;
       // An update queued during the startup, without a lock.
@@ -756,6 +778,57 @@ final class Engine {
         const Duration(milliseconds: 300),
         () => unawaited(_guard('mise à jour', _updateTick)),
       );
+    }
+  }
+
+  /// What this engine still misses to replace the previous version (decision
+  /// 024, D9), in French. Empty: the update may be confirmed.
+  Future<List<String>> _missingForConfirmation() async {
+    final list = bypassList?.list;
+    final current = state;
+    // One domain of each filter, asked to the resolver itself. The message
+    // names the filter: the log must not tell what is blocked.
+    final samples = {
+      'liste fixe': builtInAntiBypassList().domains.first,
+      'blocs': ?_localFilter(current, _time)?.firstOrNull,
+      if (list != null)
+        'liste anti-contournement': ?applyBypassExceptions(
+          list.domains,
+          vpnById(current.vpnId),
+        ).firstOrNull,
+    };
+    return [
+      ..._listenerErrors.values,
+      if (list == null) 'liste anti-contournement absente',
+      for (final MapEntry(key: filter, value: domain) in samples.entries)
+        if (!dns.blocks(domain)) 'un domaine filtré passe ($filter)',
+      if (!await dns.probe()) 'aucun serveur DNS ne répond',
+    ];
+  }
+
+  /// Erases the NextDNS API key and what went with it (decision 024, D10).
+  /// Tried again at the next start if it fails.
+  Future<void> _eraseNextDnsLeftovers() async {
+    // Degraded: nothing is erased, the files are kept for the analysis.
+    if (isDegraded) return;
+    final erased = <String>[];
+    for (final file in nextDnsFiles) {
+      try {
+        if (!file.existsSync()) continue;
+        await file.delete();
+        erased.add(file.uri.pathSegments.last);
+      } on Object catch (e) {
+        _log('Effacement de ${file.path} en échec : $e');
+      }
+    }
+    if (erased.isNotEmpty) {
+      _log('Restes de NextDNS effacés : ${erased.join(', ')}.');
+    }
+    if (_state.nextDnsProfileId == null) return;
+    try {
+      await _serial(() => _save(_state.copyWith(clearNextDnsProfile: true)));
+    } on Object catch (e) {
+      _log('Retrait du profil NextDNS de l’état en échec : $e');
     }
   }
 
@@ -805,6 +878,7 @@ final class Engine {
     }
     final context = _updateContext;
     if (!await manager.due(context)) return;
+    if (_closed || _uninstalling) return;
     try {
       final version = await manager.apply(context);
       _log('Mise à jour $version installée : redémarrage du moteur.');
@@ -837,15 +911,14 @@ final class Engine {
   // --- Loops --------------------------------------------------------------
 
   /// Re-evaluates schedules and locks: removes expired locks, updates the
-  /// local filter, clears the DNS cache and asks for a reconciliation when
-  /// the desired denylist changed, ends an expired fallback, then arms the
-  /// timer for the next known event.
+  /// filters and clears the DNS cache when what is blocked changed, then arms
+  /// the timer for the next known event.
   void refresh() {
     if (_closed) return;
     final time = _time;
     var changed = false;
 
-    final settled = blocks.settle(_state, time);
+    final settled = _settled();
     // Saved asynchronously; until then the next refresh sees the same
     // expired lock and must not report it twice.
     if (!identical(settled, _state) && !_settling) {
@@ -861,30 +934,27 @@ final class Engine {
           _log('Démarrage programmé : bloc ${block.id} activé.');
         }
       }
+      if (_state.vpnChange != null && settled.vpnChange == null) {
+        _log('Changement de VPN appliqué : ${vpnName(settled.vpnId)}.');
+      }
       changed = true;
       _settling = true;
       unawaited(
-        _serial(() => _save(blocks.settle(_state, _time)))
+        _serial(() => _save(_settled()))
             .catchError((Object e) => _log('Enregistrement en échec : $e'))
             .whenComplete(() => _settling = false),
       );
     }
 
-    final remaining = health.fallbackRemaining;
-    if (remaining != null && remaining <= Duration.zero) {
-      _endFallback('durée écoulée');
-      changed = true;
-    }
-
-    final desired = desiredDenylist(settled.blocks, time);
-    final previous = _lastDesired;
-    if (previous == null || !_sameDenylist(previous, desired)) {
-      _lastDesired = desired;
+    final blocked = _localFilter(settled, time);
+    final previous = _lastBlocked;
+    if (blocked != null && !_sameDomains(previous, blocked)) {
+      _lastBlocked = blocked;
+      dns.setLocalFilter(blocked);
       if (previous != null) {
         dns.clearCache();
         changed = true;
       }
-      _requestSync();
     }
 
     // A mode A lock changing phase changes nothing to filter, but the
@@ -898,7 +968,10 @@ final class Engine {
       changed = true;
     }
 
-    dns.setLocalFilter(_localFilter(settled, time));
+    if (_applyBypassFilter(settled)) {
+      dns.clearCache();
+      changed = true;
+    }
     if (_started) {
       _armRefreshTimer(settled, time);
       _updateCountdownTicker(settled);
@@ -907,10 +980,22 @@ final class Engine {
   }
 
   /// The network changed (macOS watcher: new network, wake, VPN): new
-  /// connections to NextDNS, and the system settings applied at once.
-  Future<void> networkChanged() {
-    if (!_closed && !_uninstalling) dns.resetConnections();
-    return enforceSystem();
+  /// connections to the DNS servers, and the system settings applied at once.
+  ///
+  /// The answers kept are dropped: the clock of the cache stops while the
+  /// machine sleeps, and another network may answer otherwise. So does the
+  /// one of the trusted time: it is asked again, then a slot that began
+  /// during the sleep applies at once.
+  Future<void> networkChanged() async {
+    if (!_closed && !_uninstalling) {
+      dns
+        ..resetConnections()
+        ..clearCache();
+    }
+    await enforceSystem();
+    if (_closed || _uninstalling) return;
+    await _askTime();
+    refresh();
   }
 
   Future<void>? _enforcing;
@@ -964,8 +1049,8 @@ final class Engine {
     };
   }
 
-  /// Health loop: kill switch, system enforcement, NextDNS probes, Internet
-  /// reachability, bootstrap addresses, trusted time persistence.
+  /// Health loop: kill switch, system enforcement, probe of the DNS
+  /// servers, trusted time persistence.
   Future<void> healthTick() async {
     // During the uninstallation, the system must not be enforced again.
     if (_closed || _uninstalling) return;
@@ -974,110 +1059,41 @@ final class Engine {
       return;
     }
     await enforceSystem();
-    if (!clock.hasTrustedTime) {
-      try {
-        await trustedTimeProbe?.call();
-      } on Object catch (e) {
-        _log('Sonde de l’heure fiable en échec : $e');
-      }
+    // In the background: a slow download must not delay the kill switch.
+    bypassList?.tick();
+    if (!clock.hasTrustedTime || isDegraded || clock.mayBeLate) {
+      await _askTime();
     }
     await _recordDegradedSince();
 
     final now = monotonic.elapsed;
-    final lastProbe = _lastDohProbe;
-    if (lastProbe == null || now - lastProbe >= _timings.dohProbeInterval) {
-      _lastDohProbe = now;
-      await dns.probeNextDns();
-    }
-    if (health.dohReachable) {
-      _endFallback('NextDNS répond de nouveau');
-      final lastRefresh = _lastBootstrapRefresh;
-      if (lastRefresh == null ||
-          now - lastRefresh >= _timings.bootstrapRefreshInterval) {
-        await _refreshBootstrap();
-      }
-    } else {
-      health.referencePointsReachable = await dns.probeReferencePoints(
-        config.referencePoints,
-      );
-      if (await nextDns.probe()) health.recordApiReachable();
+    final lastProbe = _lastDnsProbe;
+    if (lastProbe == null || now - lastProbe >= _timings.dnsProbeInterval) {
+      _lastDnsProbe = now;
+      await dns.probe();
     }
 
     await _persistTrustedTime();
+    await _syncStateCopy();
     challenges.expireIdle(_timings.challengeIdleTimeout);
     refresh();
     _emitIfStatusChanged();
     await _updateTick();
   }
 
-  /// One reconciliation with NextDNS (serialized: a request during a cycle
-  /// runs one more cycle after it).
-  Future<void> reconcile() {
-    // Degraded: reconciling an empty state would clear the denylist.
-    if (!nextDns.hasApiKey || _closed || isDegraded || _uninstalling) {
-      return Future<void>.value();
-    }
-    final running = _syncLoop;
-    if (running != null) {
-      _syncAgain = true;
-      return running;
-    }
-    final loop = _runSyncLoop();
-    _syncLoop = loop;
-    return loop.whenComplete(() => _syncLoop = null);
-  }
-
-  Future<void> _runSyncLoop() async {
-    do {
-      _syncAgain = false;
-      await _syncOnce();
-    } while (_syncAgain && !_closed);
-  }
-
-  Future<void> _syncOnce() async {
-    try {
-      final desired = desiredDenylist(state.blocks, _time);
-      final outcome = await nextDns.sync(
-        profileId: _state.nextDnsProfileId,
-        desired: desired,
-      );
-      health.recordApiAnswer(denied: false);
-      _lastSyncAt = _time.bestEffortNow;
-      _lastSyncError = null;
-      if (outcome.profileId != _state.nextDnsProfileId) {
-        await _serial(
-          () => _save(_state.copyWith(nextDnsProfileId: outcome.profileId)),
-        );
-        dns.setNextDnsProfile(outcome.profileId);
-        await _rememberProfile(outcome.profileId);
-        _log(
-          'Profil NextDNS ${outcome.created ? 'créé' : 'retrouvé'} : '
-          '${outcome.profileId}.',
-        );
-      }
-      if (!outcome.inSync) {
-        dns.clearCache();
-        _log(
-          'Profil NextDNS réconcilié : ${outcome.applied.length} '
-          'action(s) appliquée(s).',
-        );
-      }
-    } on NextDnsAccessDenied {
-      health.recordApiAnswer(denied: true);
-      _lastSyncError =
-          'L’API NextDNS refuse l’accès (clé révoquée ou supprimée ?).';
-    } on NextDnsNetworkError catch (e) {
-      _lastSyncError = 'API NextDNS injoignable (${e.message}).';
-    } on NextDnsException catch (e) {
-      health.recordApiAnswer(denied: false);
-      _lastSyncError = 'Erreur de l’API NextDNS : ${e.message}';
-    }
-    if (_lastSyncError != null) _log('Réconciliation : $_lastSyncError');
-    refresh();
-    _emitIfStatusChanged();
-  }
-
   // --- Internals ----------------------------------------------------------
+
+  Future<void> _askTimeIfLate() async {
+    if (clock.mayBeLate) await _askTime();
+  }
+
+  Future<void> _askTime() async {
+    try {
+      await trustedTimeProbe?.call();
+    } on Object catch (e) {
+      _log('Sonde de l’heure fiable en échec : $e');
+    }
+  }
 
   /// Applies [change] to the state, saves it, then refreshes and notifies.
   /// Nothing is changed if [change] throws or the save fails.
@@ -1085,12 +1101,14 @@ final class Engine {
     (EngineState, T) Function(EngineState state, EvaluationTime time) change,
   ) async {
     _requireWritable();
+    await _askTimeIfLate();
     final result = await _serial(() async {
-      final (next, result) = change(_state, _time);
+      // From the state the views show: a lock that has ended is not one any
+      // more, even where the rules do without the trusted time.
+      final (next, result) = change(_settled(), _ruleTime);
       await _save(next);
       return result;
     });
-    _requestSync();
     refresh();
     _emitState();
     return result;
@@ -1108,32 +1126,27 @@ final class Engine {
     _state = next;
   }
 
-  void _requestSync() {
-    if (_started && !_closed) unawaited(_guard('réconciliation', reconcile));
-  }
+  /// Every active block, locked or not (decision 024).
+  Set<String>? _localFilter(EngineState current, EvaluationTime time) =>
+      // Degraded: the blocks are unknown, and nothing resolves.
+      isDegraded ? null : activeDomains(current.blocks, time);
 
-  Set<String>? _localFilter(EngineState current, EvaluationTime time) {
-    final bool Function(Block) include;
-    switch (mode) {
-      case EngineMode.degraded:
-        // The blocks are unknown: the frozen profile is all there is.
-        return null;
-      case EngineMode.normal || EngineMode.apiAccessLost:
-        // Locked blocks never depend on the NextDNS profile alone: the
-        // dashboard, a deleted profile or a revoked key must not lift them,
-        // not even for one reconciliation interval (decision 015, F2).
-        include = (b) => b.isLocked;
-      // `unknown` is never the engine's own mode; filtering everything is
-      // the fail-closed choice.
-      case EngineMode.fallback ||
-          EngineMode.notConfigured ||
-          EngineMode.unknown:
-        include = (_) => true;
-    }
-    return {
-      for (final block in current.blocks)
-        if (include(block) && isBlockActive(block, time)) ...block.domains,
-    };
+  /// Puts the anti-bypass list in place, without the exceptions and the
+  /// chosen VPN. Returns whether the filter changed.
+  bool _applyBypassFilter(EngineState current) {
+    final list = bypassList?.list;
+    // Degraded: the choice is unknown, no VPN is allowed (fail-closed).
+    final vpn = isDegraded ? null : vpnById(current.vpnId);
+    final key = (list, vpn?.id);
+    final previous = _bypassFilterKey;
+    if (key == previous) return false;
+    _bypassFilterKey = key;
+    // Without a list before nor now, there is nothing to filter.
+    if (list == null && previous?.$1 == null) return false;
+    dns.setBypassFilter(
+      list == null ? null : applyBypassExceptions(list.domains, vpn),
+    );
+    return true;
   }
 
   void _armRefreshTimer(EngineState current, EvaluationTime time) {
@@ -1162,10 +1175,7 @@ final class Engine {
       consider(block.pendingLock?.startsAt, now);
       consider(block.enableAt, now);
     }
-    final remaining = health.fallbackRemaining;
-    if (remaining != null && remaining < delay) {
-      delay = remaining.isNegative ? Duration.zero : remaining;
-    }
+    if (trusted != null) consider(vpnChangeReadyAt(current), trusted);
     _refreshTimer?.cancel();
     _refreshTimer = Timer(delay + const Duration(milliseconds: 50), refresh);
   }
@@ -1202,34 +1212,6 @@ final class Engine {
     }
   }
 
-  Future<void> _refreshBootstrap() async {
-    try {
-      final resolved = await dns.resolveViaNextDns([
-        DohEndpoint.nextDnsHost,
-        NextDnsApiGateway.apiHost,
-      ]);
-      // Never trust the answer alone: a blocked NextDNS host comes back as
-      // 0.0.0.0 or a block page (see isUsableBootstrapAddress).
-      final found = {
-        for (final MapEntry(:key, :value) in resolved.entries)
-          if (value.any(isUsableBootstrapAddress))
-            key: mergeBootstrapAddresses(value, _bootstrap[key] ?? const []),
-      };
-      if (found.isEmpty) return;
-      _bootstrap = {..._bootstrap, ...found};
-      _lastBootstrapRefresh = monotonic.elapsed;
-      _useBootstrap();
-      await bootstrapStore?.save(_bootstrap);
-    } on Object catch (e) {
-      _log('Rafraîchissement des adresses NextDNS en échec : $e');
-    }
-  }
-
-  void _useBootstrap() {
-    dns.useNextDnsAddresses(_bootstrap[DohEndpoint.nextDnsHost] ?? const []);
-    nextDns.useApiAddresses(_bootstrap[NextDnsApiGateway.apiHost] ?? const []);
-  }
-
   Future<void> _persistTrustedTime() async {
     // Degraded: the state files are never rewritten (kept for the analysis).
     if (isDegraded) return;
@@ -1250,6 +1232,17 @@ final class Engine {
     } on Object catch (e) {
       _log('Enregistrement de l’heure fiable en échec : $e');
     }
+  }
+
+  /// Writes the spare copy of the state again if it is missing, damaged or
+  /// not up to date.
+  Future<void> _syncStateCopy() async {
+    // Degraded: an empty state must never replace what could be repaired.
+    if (isDegraded || _closed || _uninstalling) return;
+    await _serial(() => store.syncCopy(_state));
+    final error = store.copyError;
+    if (error != null && error != _lastCopyError) _log(error);
+    _lastCopyError = error;
   }
 
   Future<void> _onKillSwitch() async {
@@ -1275,21 +1268,10 @@ final class Engine {
     await stop();
   }
 
-  /// Keeps `profile.json` in line with the state (decision 009 §7).
-  Future<void> _rememberProfile(String? profileId) async {
-    final store = profileStore;
-    if (store == null || profileId == null) return;
-    try {
-      await store.write(profileId);
-    } on Object catch (e) {
-      _log('Enregistrement de profile.json en échec : $e');
-    }
-  }
-
   /// Records the start of the degraded mode with the first trusted time.
   Future<void> _recordDegradedSince() async {
     final mode = degraded;
-    final trusted = clock.trustedNow;
+    final trusted = _ruleNow;
     if (mode == null || mode.since != null || trusted == null) return;
     try {
       mode.since = await mode.store.record(trusted);
@@ -1313,16 +1295,16 @@ final class Engine {
 
   String _statusKey() => [
     mode.name,
-    health.fallbackAvailable,
-    health.dohReachable,
-    _lastSyncError,
+    health.reachable,
+    dns.upstreamLabel,
     _systemError,
-    _listenerError,
+    _listenerErrors,
+    store.copyError,
     _uninstalling,
     degraded?.since,
-    _state.nextDnsProfileId,
     clock.hasTrustedTime,
     _pendingUpdate()?.toJson(),
+    bypassList?.status.toJson(),
   ].join('|');
 
   Future<void> _guard(String what, Future<void> Function() action) async {
@@ -1333,13 +1315,8 @@ final class Engine {
     }
   }
 
-  static bool _sameDenylist(Map<String, bool> a, Map<String, bool> b) =>
-      a.length == b.length && a.entries.every((e) => b[e.key] == e.value);
-
-  static String _minutes(Duration d) =>
-      d.inMinutes >= 1 && d.inSeconds % 60 == 0
-      ? '${d.inMinutes} min'
-      : '${d.inSeconds} s';
+  static bool _sameDomains(Set<String>? a, Set<String> b) =>
+      a != null && a.length == b.length && a.containsAll(b);
 }
 
 void _noLog(String _) {}

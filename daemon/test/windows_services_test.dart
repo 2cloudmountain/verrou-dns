@@ -5,6 +5,8 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:test/test.dart';
+import 'package:verroudns_daemon/src/bypass/bypass_list_source.dart';
+import 'package:verroudns_daemon/src/bypass/bypass_list_store.dart';
 import 'package:verroudns_daemon/src/storage/state_store.dart';
 import 'package:verroudns_daemon/src/system/protected_domains.dart';
 import 'package:verroudns_daemon/src/system/system_adapter.dart';
@@ -451,14 +453,18 @@ void main() {
       killSwitch = File('${root.path}\\killswitch');
     });
 
-    WindowsInstaller installer() => WindowsInstaller(
+    WindowsInstaller installer({Exception? listError}) => WindowsInstaller(
       layout: layout,
       environment: InstallEnvironment(
         isAdmin: () => admin,
         sourceExecutable: source,
         port53Occupant: () async => occupant,
-        resolveNextDns: (hosts) async => {
-          for (final h in hosts) h: ['192.0.2.1'],
+        downloadBypassList: () async {
+          if (listError case final error?) throw error;
+          return BypassList(
+            domains: {for (var i = 0; i < 10000; i++) 'd$i.example.com'},
+            updatedAt: DateTime.utc(2026, 12, 22),
+          );
         },
         verifyWinsw: (_) async => winswTrusted,
       ),
@@ -505,6 +511,23 @@ void main() {
       expect(Directory(layout.dataDir).existsSync(), isFalse);
     });
 
+    test('is refused without the anti-bypass list, nothing changed '
+        '(decision 024, D12)', () async {
+      await expectLater(
+        installer(listError: BypassListDownloadException('hôte injoignable'))
+            .install(),
+        throwsA(
+          isA<InstallRefused>().having(
+            (e) => e.reasons.single,
+            'reason',
+            contains('hôte injoignable'),
+          ),
+        ),
+      );
+      expect(commands.calls, isEmpty);
+      expect(Directory(layout.dataDir).existsSync(), isFalse);
+    });
+
     test('refuses dart run (the binary must be compiled)', () async {
       source = File('${root.path}\\dart.exe')..writeAsStringSync('');
       await expectLater(
@@ -531,7 +554,7 @@ void main() {
         isTrue,
       );
       expect(paths.clientToken.existsSync(), isTrue);
-      expect(paths.bootstrap.existsSync(), isTrue);
+      expect(paths.bypassList.existsSync(), isTrue);
       expect(paths.dnsBackup.existsSync(), isTrue);
       // The first state comes from install (decision 015, F3).
       expect(StateStore(paths).load().blocks, isEmpty);

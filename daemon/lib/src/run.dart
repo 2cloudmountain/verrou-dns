@@ -6,6 +6,9 @@ import 'dart:typed_data';
 import 'package:verroudns_core/verroudns_core.dart';
 import 'package:verroudns_daemon/src/api/api_server.dart';
 import 'package:verroudns_daemon/src/assets/assets.dart';
+import 'package:verroudns_daemon/src/bypass/bypass_list_manager.dart';
+import 'package:verroudns_daemon/src/bypass/bypass_list_source.dart';
+import 'package:verroudns_daemon/src/bypass/bypass_list_store.dart';
 import 'package:verroudns_daemon/src/challenge/challenge_image.dart';
 import 'package:verroudns_daemon/src/dns/dns_cache.dart';
 import 'package:verroudns_daemon/src/dns/dns_message.dart';
@@ -14,37 +17,41 @@ import 'package:verroudns_daemon/src/dns/dns_server.dart';
 import 'package:verroudns_daemon/src/dns/doh_endpoint.dart';
 import 'package:verroudns_daemon/src/dns/doh_upstream.dart';
 import 'package:verroudns_daemon/src/dns/domain_filter.dart';
+import 'package:verroudns_daemon/src/dns/failover_upstream.dart';
 import 'package:verroudns_daemon/src/dns/upstream.dart';
 import 'package:verroudns_daemon/src/engine/block_service.dart';
 import 'package:verroudns_daemon/src/engine/challenge_manager.dart';
 import 'package:verroudns_daemon/src/engine/dns_control.dart';
 import 'package:verroudns_daemon/src/engine/engine.dart';
-import 'package:verroudns_daemon/src/engine/nextdns_gateway.dart';
 import 'package:verroudns_daemon/src/logging/daemon_logger.dart';
 import 'package:verroudns_daemon/src/logging/log_rotation.dart';
-import 'package:verroudns_daemon/src/net/install_bootstrap.dart';
-import 'package:verroudns_daemon/src/storage/bootstrap_store.dart';
+import 'package:verroudns_daemon/src/net/retrying_listener.dart';
 import 'package:verroudns_daemon/src/storage/client_token.dart';
 import 'package:verroudns_daemon/src/storage/data_paths.dart';
 import 'package:verroudns_daemon/src/storage/degraded_store.dart';
 import 'package:verroudns_daemon/src/storage/engine_config.dart';
-import 'package:verroudns_daemon/src/storage/secret_store.dart';
+import 'package:verroudns_daemon/src/storage/nextdns_leftovers.dart';
+import 'package:verroudns_daemon/src/storage/state_copy.dart';
 import 'package:verroudns_daemon/src/storage/state_store.dart';
+import 'package:verroudns_daemon/src/system/binary_files.dart';
 import 'package:verroudns_daemon/src/system/command_runner.dart';
 import 'package:verroudns_daemon/src/system/descriptor_watch.dart';
 import 'package:verroudns_daemon/src/system/macos/launchd.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_cli.dart';
+import 'package:verroudns_daemon/src/system/macos/macos_files.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_host.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_layout.dart';
+import 'package:verroudns_daemon/src/system/macos/macos_state_copy.dart';
 import 'package:verroudns_daemon/src/system/macos/network_watcher.dart';
 import 'package:verroudns_daemon/src/system/open_file_limit.dart';
 import 'package:verroudns_daemon/src/system/system_adapter.dart';
-import 'package:verroudns_daemon/src/system/windows/dpapi.dart';
 import 'package:verroudns_daemon/src/system/windows/registry.dart';
 import 'package:verroudns_daemon/src/system/windows/service_guard.dart';
 import 'package:verroudns_daemon/src/system/windows/service_manager.dart';
 import 'package:verroudns_daemon/src/system/windows/windows_cli.dart';
+import 'package:verroudns_daemon/src/system/windows/windows_installer.dart';
 import 'package:verroudns_daemon/src/system/windows/windows_layout.dart';
+import 'package:verroudns_daemon/src/system/windows/windows_state_copy.dart';
 import 'package:verroudns_daemon/src/system/windows/windows_uninstaller.dart';
 import 'package:verroudns_daemon/src/system/windows/winsw.dart';
 import 'package:verroudns_daemon/src/update/release_installer.dart';
@@ -57,15 +64,15 @@ const int exitUnavailable = 69;
 /// decision 018): a failure code, so that WinSW (`onfailure restart`)
 /// restarts it; launchd restarts it anyway (`KeepAlive`).
 const int exitRestartForUpdate = 75;
-const int exitIoError = 74;
 
 /// The engine ran out of file descriptors and stopped so that its service
 /// starts it again (`EX_OSERR`, see [DescriptorWatch]).
 const int exitOutOfDescriptors = 71;
 const int exitConfig = 78;
 
-/// How often the engine retries to bind port 53 (decision 008).
-const Duration kDnsBindRetry = Duration(seconds: 15);
+/// How often the engine retries to bind port 53 (decision 008) and the port
+/// of the API.
+const Duration kBindRetry = Duration(seconds: 15);
 
 /// Options of `verroudns run`.
 final class RunOptions {
@@ -83,7 +90,8 @@ final class RunOptions {
   final int apiPort;
   final bool dryRun;
 
-  /// `run --service`: the Windows service started by WinSW (decision 009).
+  /// `run --service`: the installed engine, started by its Windows service
+  /// (WinSW, decision 009) or its LaunchDaemon.
   final bool service;
 
   /// Verbosity level of the daemon log.
@@ -95,33 +103,30 @@ final class _Host {
   _Host({
     required this.paths,
     required this.system,
-    required this.secrets,
     required this.dnsAddresses,
     required this.dnsPort,
     required this.apiPort,
-    required this.resolveBootstrapWithSystemDns,
-    required this.retryDnsBind,
+    required this.retryBind,
     required this.description,
+    this.stateCopy,
     this.uninstaller,
     this.releaseInstaller,
     this.onStarted,
-    this.onAdminTokenCreated,
+    this.onTokenCreated,
   });
 
   final DataPaths paths;
   final SystemAdapter system;
-  final SecretStore secrets;
   final List<InternetAddress> dnsAddresses;
   final int dnsPort;
   final int apiPort;
 
-  /// Dry run only: the installed engine never uses the system DNS (it is
-  /// itself); `install` resolved the addresses before (decision 006 §8).
-  final bool resolveBootstrapWithSystemDns;
-
-  /// Service: keep retrying port 53 instead of exiting.
-  final bool retryDnsBind;
+  /// Service: keep retrying a port that is taken instead of exiting.
+  final bool retryBind;
   final String description;
+
+  /// Spare copy of the state (decision 024, D7), `null` in the dry run.
+  final StateCopy? stateCopy;
   final Uninstaller? uninstaller;
 
   /// Puts a new binary in place (locked update); `null` in the dry run.
@@ -132,9 +137,15 @@ final class _Host {
   final void Function() Function(Engine engine, void Function(String) log)?
   onStarted;
 
-  /// Gives `admin.token` the rights `install` gives it, when the engine had
-  /// to create it again (Windows: readable by the Administrators).
-  final Future<void> Function(void Function(String) log)? onAdminTokenCreated;
+  /// Gives a token the rights `install` gives it, when the engine had to
+  /// create it again: `client.token` is for every user, `admin.token` for
+  /// the administrators. macOS: see [repairMacFiles].
+  final Future<void> Function(
+    File token,
+    void Function(String) log, {
+    required bool admin,
+  })?
+  onTokenCreated;
 }
 
 /// `verroudns run --dry-run` (user mode, nothing changed on the system,
@@ -148,7 +159,7 @@ Future<int> runEngine(
   if (options.dryRun == options.service) {
     err.writeln(
       'Préciser le mode : « run --dry-run » (mode utilisateur, sans rien '
-      'modifier) ou « run --service » (service Windows, lancé par WinSW).',
+      'modifier) ou « run --service » (moteur installé).',
     );
     return 64;
   }
@@ -187,15 +198,16 @@ Future<int> runEngine(
     return exitConfig;
   }
 
-  // State, or the degraded mode when no file is readable (decision 009 §7).
+  // State, or the degraded mode when neither the state, nor its copy, nor a
+  // backup is readable (decision 009 §7, decision 024).
   EngineState state;
   DegradedMode? degraded;
   final sinceStore = DegradedSinceStore(paths.degradedSince);
+  final store = StateStore(paths, copy: host.stateCopy);
   try {
     // Installed: `install` wrote the first state, so no state file at all
     // means they were deleted (decision 015, F3).
-    final loaded = StateStore(paths)
-        .loadWithSource(allowFirstStart: !options.service);
+    final loaded = store.loadWithSource(allowFirstStart: !options.service);
     state = loaded.state;
     final source = loaded.source;
     if (source != null && source.path != paths.state.path) {
@@ -211,28 +223,42 @@ Future<int> runEngine(
             '${loaded.restoredLocks.join(', ')}.',
       );
     }
+    if (source != null && source.path != paths.state.path) {
+      try {
+        await store.save(state);
+      } on Object catch (e) {
+        logger.error('run', 'Réécriture de state.json en échec : $e');
+      }
+    }
     await sinceStore.clear();
   } on StateUnreadableException catch (e) {
     final copies = recordDegradedEntry(paths, e, systemClock.now());
     logger.error(
       'run',
-      'ÉTAT ILLISIBLE : mode dégradé (décision 009 §7). ${e.message}. '
+      'ÉTAT PERDU, copie de secours comprise : mode dégradé '
+          '(décisions 009 §7 et 024). ${e.message}. '
           'Copies : $copies',
     );
     degraded = DegradedMode(store: sinceStore, since: sinceStore.read());
-    state = EngineState(
-      blocks: const [],
-      nextDnsProfileId: ProfileStore(paths.profile).read(),
-    );
+    state = EngineState.initial();
   }
-  final token = loadOrCreateClientToken(paths.clientToken, Random.secure());
-  // Written by `install` with its rights; recreated here only if missing,
-  // so that `uninstall` keeps working (decision 015, F5).
-  final adminTokenWasMissing = readClientToken(paths.adminToken) == null;
-  final adminToken = loadOrCreateClientToken(paths.adminToken, Random.secure());
-  if (adminTokenWasMissing) {
-    await host.onAdminTokenCreated?.call(logger.forComponent('system'));
+  // Both are written by `install` with their rights; recreated here only if
+  // missing, so that the app and `uninstall` keep working (decision 015, F5).
+  Future<String> loadToken(File file, {required bool admin}) async {
+    final missing = readClientToken(file) == null;
+    final token = loadOrCreateClientToken(file, Random.secure());
+    if (missing) {
+      await host.onTokenCreated?.call(
+        file,
+        logger.forComponent('system'),
+        admin: admin,
+      );
+    }
+    return token;
   }
+
+  final token = await loadToken(paths.clientToken, admin: false);
+  final adminToken = await loadToken(paths.adminToken, admin: true);
 
   final monotonic = StopwatchMonotonicClock();
   final clock = TrustedClock(
@@ -240,41 +266,28 @@ Future<int> runEngine(
     monotonic: monotonic,
     lastKnownTrustedTime: state.lastKnownTrustedTime,
   );
-  final deviceName = nextDnsDeviceName(Platform.localHostname);
-  final bootstrapStore = BootstrapStore(paths.bootstrap);
-  var bootstrap = bootstrapStore.load();
-  if (bootstrap.isEmpty && host.resolveBootstrapWithSystemDns) {
-    // Installation step (PLAN §5.5, step 2), simulated by the dry run: the
-    // built-in anycast addresses alone may not answer (decision 006).
-    bootstrap = await resolveForInstall([
-      DohEndpoint.nextDnsHost,
-      NextDnsApiGateway.apiHost,
-    ]);
-    if (bootstrap.isNotEmpty) {
-      await bootstrapStore.save(bootstrap);
-      logger.info(
-        'run',
-        'Adresses NextDNS initiales (DNS système, étape d’installation) : '
-            '$bootstrap',
-      );
-    }
-  }
   final dohDebug = logger.debugSink('doh');
   DnsUpstream upstreamFor(DohEndpoint endpoint) => DohUpstream(
     endpoint,
     onServerTime: clock.recordServerTime,
     debugLog: dohDebug,
   );
+  // Shorter waits: the next server must still have time to answer.
+  DnsUpstream failoverServerFor(DohEndpoint endpoint) => DohUpstream(
+    endpoint,
+    timeout: FailoverUpstream.serverTimeout,
+    timeoutPerAddress: const Duration(seconds: 1),
+    onServerTime: clock.recordServerTime,
+    debugLog: dohDebug,
+  );
 
-  // Degraded without any known profile: everything fails (fail-closed).
-  final initialUpstream = degraded != null && state.nextDnsProfileId == null
+  // The blocks are unknown: nothing resolves (fail-closed, decision 024 D8).
+  final initialUpstream = degraded != null
       ? _FailClosedUpstream() as DnsUpstream
-      : upstreamFor(
-          ResolverDnsControl.nextDnsEndpoint(
-            state.nextDnsProfileId,
-            deviceName,
-            bootstrap[DohEndpoint.nextDnsHost] ?? const [],
-          ),
+      : FailoverUpstream(
+          config.dnsServers.map(failoverServerFor),
+          clock: monotonic,
+          log: logger.forComponent('dns'),
         );
   final dnsDebug = logger.debugSink('dns');
   final resolver = DnsResolver(
@@ -285,20 +298,15 @@ Future<int> runEngine(
         ? null
         : (event) => dnsDebug(_formatDnsQueryEvent(event)),
   );
-  // Asks NextDNS (no profile) for the time while none is trusted: in the
-  // degraded mode without a profile, nothing else would bring it, and the
-  // uninstallation delay would never elapse (decision 015, F4). Only the
-  // `Date` header of the answer is used.
-  final timeProbe = upstreamFor(
-    ResolverDnsControl.nextDnsEndpoint(
-      null,
-      deviceName,
-      bootstrap[DohEndpoint.nextDnsHost] ?? const [],
-    ),
+  // Asks Cloudflare, then Google, for the time (see
+  // `Engine.trustedTimeProbe`). Only the `Date` header of the answer is used.
+  final timeProbe = FailoverUpstream(
+    config.dnsServers.map(failoverServerFor),
+    clock: monotonic,
   );
   Future<void> probeTime() async {
     try {
-      await timeProbe.exchange(buildQuery(DohEndpoint.nextDnsHost, DnsType.a));
+      await timeProbe.exchange(buildQuery(timeProbe.probeHost, DnsType.a));
     } on Object {
       // No answer, no time: tried again at the next health tick.
     }
@@ -307,30 +315,16 @@ Future<int> runEngine(
   late final Engine engine;
   final dns = ResolverDnsControl(
     resolver: resolver,
-    initialProfileId: state.nextDnsProfileId,
-    deviceName: deviceName,
-    upstreamFactory: upstreamFor,
-    initialKnownIps: bootstrap[DohEndpoint.nextDnsHost] ?? const [],
-    failClosed: degraded != null && state.nextDnsProfileId == null,
-    onNextDnsResult: ({required ok}) => engine.onNextDnsResult(ok: ok),
-    log: logger.forComponent('dns'),
-    clock: monotonic,
+    onResult: ({required ok}) => engine.onDnsResult(ok: ok),
   );
   final random = Random.secure();
   engine = Engine(
     initialState: state,
-    store: StateStore(paths),
+    store: store,
     clock: clock,
     monotonic: monotonic,
     system: host.system,
-    nextDns: NextDnsApiGateway(
-      profileName: kNextDnsProfileName,
-      onServerTime: clock.recordServerTime,
-      random: random,
-      debugLog: logger.debugSink('nextdns'),
-    ),
     dns: dns,
-    secrets: host.secrets,
     config: config,
     blocks: BlockService(
       limits: LockLimits.current,
@@ -341,9 +335,7 @@ Future<int> runEngine(
       clock: monotonic,
       renderer: ChallengeImageRenderer(random: random),
     ),
-    bootstrapStore: bootstrapStore,
     killSwitch: kVerrouDev ? KillSwitch.forPlatform() : null,
-    profileStore: ProfileStore(paths.profile),
     degraded: degraded,
     uninstaller: host.uninstaller,
     updates: switch (host.releaseInstaller) {
@@ -357,38 +349,71 @@ Future<int> runEngine(
       ),
     },
     trustedTimeProbe: probeTime,
+    bypassList: BypassListManager(
+      store: BypassListStore(paths.bypassList),
+      source: HttpBypassListSource(
+        resolvers: [for (final e in config.dnsServers) upstreamFor(e)],
+      ),
+      monotonic: monotonic,
+      now: () => clock.bestEffortNow,
+      log: logger.forComponent('liste'),
+    ),
+    nextDnsFiles: nextDnsFiles(paths),
     log: logger.forComponent('engine'),
   );
 
-  final listener = _DnsListener(
-    resolver: resolver,
-    addresses: host.dnsAddresses,
+  final retryEvery = host.retryBind ? kBindRetry : null;
+  final dnsLog = logger.forComponent('dns');
+  void onDnsError(String? error) => engine.reportListenerError('dns', error);
+  final dnsListener = RetryingListener<DnsServer>(
+    name: 'DNS local',
     port: host.dnsPort,
-    retry: host.retryDnsBind,
-    log: logger.forComponent('dns'),
-    onError: engine.reportListenerError,
+    // It opens its own sockets again when it loses one.
+    open: (_) => DnsServer.bind(
+      resolver: resolver,
+      addresses: host.dnsAddresses,
+      port: host.dnsPort,
+      log: dnsLog,
+      onError: onDnsError,
+    ),
+    shut: (server) => server.close(),
+    log: dnsLog,
+    onError: onDnsError,
+    retryEvery: retryEvery,
   );
-  if (!await listener.start()) {
-    err.writeln(
-      'Port DNS ${host.dnsPort} indisponible : ${listener.lastError}',
-    );
-    await dns.close();
-    timeProbe.close();
-    return exitUnavailable;
-  }
-  final ApiServer api;
-  try {
-    api = await ApiServer.bind(
+  final apiLog = logger.forComponent('api');
+  final apiListener = RetryingListener<ApiServer>(
+    name: 'API locale',
+    port: host.apiPort,
+    open: (lost) => ApiServer.bind(
       engine: engine,
       token: token,
       adminToken: adminToken,
       port: host.apiPort,
-      log: logger.forComponent('api'),
-    );
-  } on SocketException catch (e) {
-    err.writeln('Port de l’API ${host.apiPort} indisponible : ${e.message}');
-    await listener.close();
+      log: apiLog,
+      onLost: lost,
+    ),
+    shut: (server) => server.close(),
+    log: apiLog,
+    onError: (error) => engine.reportListenerError('api', error),
+    retryEvery: retryEvery,
+  );
+  // Before the first query: no answer goes out unfiltered at startup.
+  engine.loadFilters();
+  if (!await dnsListener.start()) {
+    err.writeln('DNS local : ${dnsListener.lastError}.');
     await dns.close();
+    engine.bypassList?.close();
+    timeProbe.close();
+    return exitUnavailable;
+  }
+  // The DNS goes on without the API: a program on its port must not leave the
+  // whole machine without Internet.
+  if (!await apiListener.start()) {
+    err.writeln('API locale : ${apiListener.lastError}.');
+    await dnsListener.close();
+    await dns.close();
+    engine.bypassList?.close();
     timeProbe.close();
     return exitUnavailable;
   }
@@ -407,7 +432,9 @@ Future<int> runEngine(
     )
     ..info(
       'run',
-      'API locale : 127.0.0.1:${api.port}. Données : ${paths.directory.path}',
+      'API locale : 127.0.0.1:'
+          '${apiListener.server?.port ?? host.apiPort}. '
+          'Données : ${paths.directory.path}',
     );
   if (openFiles != null) {
     logger.info('run', 'Fichiers ouverts autorisés : $openFiles.');
@@ -460,8 +487,8 @@ Future<int> runEngine(
   for (final subscription in signals) {
     await subscription.cancel();
   }
-  await api.close();
-  await listener.close();
+  await apiListener.close();
+  await dnsListener.close();
   await engine.stop();
   timeProbe.close();
   logger.info('run', 'Moteur arrêté.');
@@ -474,12 +501,10 @@ _Host _dryRunHost(RunOptions options) {
   return _Host(
     paths: paths,
     system: DryRunSystemAdapter(),
-    secrets: FileSecretStore(paths.apiKey),
     dnsAddresses: [InternetAddress.loopbackIPv4],
     dnsPort: options.dnsPort,
     apiPort: options.apiPort,
-    resolveBootstrapWithSystemDns: true,
-    retryDnsBind: false,
+    retryBind: false,
     description: 'mode DryRun : rien n’est modifié sur le système.',
   );
 }
@@ -493,25 +518,21 @@ _Host _windowsHost(SystemClock systemClock) {
   return _Host(
     paths: paths,
     system: adapter,
-    secrets: DpapiSecretStore(paths.apiKeyDpapi, MachineDpapi()),
     dnsAddresses: [InternetAddress.loopbackIPv4, InternetAddress.loopbackIPv6],
     dnsPort: 53,
     apiPort: kApiPort,
-    resolveBootstrapWithSystemDns: false,
-    retryDnsBind: true,
+    retryBind: true,
     description: 'service Windows ${layout.engineService}.',
-    onAdminTokenCreated: (log) async {
+    stateCopy: windowsStateCopy(layout, commands),
+    onTokenCreated: (token, log, {required admin}) async {
       final result = await commands.run('icacls.exe', [
-        paths.adminToken.path,
+        token.path,
         '/grant',
-        '$kAdministratorsSid:R',
+        '${admin ? kAdministratorsSid : kUsersSid}:R',
         '/Q',
       ]);
-      log(
-        result.ok
-            ? 'admin.token recréé (lisible par les Administrateurs).'
-            : 'admin.token recréé, droits en échec : $result',
-      );
+      final name = token.uri.pathSegments.last;
+      log('$name recréé${result.ok ? '' : ', droits en échec : $result'}.');
     },
     releaseInstaller: WindowsReleaseInstaller(
       layout: layout,
@@ -525,6 +546,12 @@ _Host _windowsHost(SystemClock systemClock) {
       now: systemClock.now,
     ).call,
     onStarted: (engine, log) {
+      for (final path in [
+        layout.installedExecutable,
+        '${paths.bin.path}\\${layout.executableName}',
+      ]) {
+        deleteAsideBinaries(File(path));
+      }
       final guard = ServiceGuard(
         services: services,
         commands: commands,
@@ -557,16 +584,19 @@ _Host _macHost(SystemClock systemClock) {
   return _Host(
     paths: paths,
     system: adapter,
-    secrets: FileSecretStore(paths.apiKey),
     dnsAddresses: [InternetAddress.loopbackIPv4, InternetAddress.loopbackIPv6],
     dnsPort: 53,
     apiPort: kApiPort,
-    resolveBootstrapWithSystemDns: false,
-    retryDnsBind: true,
+    retryBind: true,
     description: 'service launchd ${layout.label(LaunchdJob.engine)}.',
+    stateCopy: macStateCopy(layout, commands),
     uninstaller: realMacUninstaller(layout, adapter, systemClock.now).call,
     releaseInstaller: MacReleaseInstaller(layout: layout, commands: commands),
     onStarted: (engine, log) {
+      unawaited(repairMacFiles(layout, commands, log));
+      for (final path in [layout.installedExecutable, layout.spareExecutable]) {
+        deleteAsideBinaries(File(path));
+      }
       final guard = LaunchdGuard(
         launchd: LaunchdControl(commands),
         commands: commands,
@@ -605,83 +635,15 @@ _Host _macHost(SystemClock systemClock) {
   );
 }
 
-/// The local DNS sockets. In the service, a failed bind (port 53 taken) is
-/// logged, shown in the status, and retried every [kDnsBindRetry].
-final class _DnsListener {
-  _DnsListener({
-    required this.resolver,
-    required this.addresses,
-    required this.port,
-    required this.retry,
-    required this.log,
-    required this.onError,
-  });
-
-  final DnsResolver resolver;
-  final List<InternetAddress> addresses;
-  final int port;
-  final bool retry;
-  final void Function(String) log;
-  final void Function(String? error) onError;
-
-  DnsServer? _server;
-  Timer? _timer;
-  bool _closed = false;
-  String? lastError;
-
-  /// `false` when the bind failed and no retry is wanted.
-  Future<bool> start() async {
-    if (await _bind()) return true;
-    if (!retry) return false;
-    _timer = Timer.periodic(kDnsBindRetry, (_) async {
-      if (_server != null || _closed) return;
-      if (await _bind()) _timer?.cancel();
-    });
-    return true;
-  }
-
-  Future<bool> _bind() async {
-    try {
-      _server = await DnsServer.bind(
-        resolver: resolver,
-        addresses: addresses,
-        port: port,
-      );
-      if (lastError != null) log('DNS local : port $port enfin disponible.');
-      lastError = null;
-      onError(null);
-      return true;
-    } on SocketException catch (e) {
-      final message =
-          'port DNS $port indisponible (${e.osError?.message ?? e.message})';
-      if (message != lastError) {
-        final next = retry
-            ? ' ; nouvel essai toutes les ${kDnsBindRetry.inSeconds} s'
-            : '';
-        log('DNS local : $message$next.');
-      }
-      lastError = message;
-      onError('DNS local : $message');
-      return false;
-    }
-  }
-
-  Future<void> close() async {
-    _closed = true;
-    _timer?.cancel();
-    await _server?.close();
-  }
-}
-
-/// Upstream of the degraded mode without any known profile: every query
-/// fails, so the resolver answers SERVFAIL (fail-closed, decision 009 §7).
+/// Upstream of the degraded mode: every query fails, so the resolver answers
+/// SERVFAIL (fail-closed, decision 024 D8).
 final class _FailClosedUpstream implements DnsUpstream {
   @override
-  String get label => 'aucun (mode dégradé sans profil)';
+  String get label => 'aucun (mode dégradé)';
 
   @override
   Future<Uint8List> exchange(Uint8List query) =>
-      Future.error(UpstreamException('mode dégradé sans profil NextDNS connu'));
+      Future.error(UpstreamException('mode dégradé : état perdu'));
 
   @override
   void close() {}

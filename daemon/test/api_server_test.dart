@@ -146,7 +146,7 @@ void main() {
       final (_, templates) = await call('GET', '/v1/templates');
 
       expect(status, HttpStatus.ok);
-      expect(EngineStatus.fromJson(body!).mode, EngineMode.notConfigured);
+      expect(EngineStatus.fromJson(body!).mode, EngineMode.normal);
       expect(templateListFromJson(templates!).single.id, 'youtube');
     });
 
@@ -263,22 +263,17 @@ void main() {
       },
     );
 
-    test('setup: refused key is 409, valid key is 200', () async {
-      final (refused, error) = await call(
-        'POST',
-        '/v1/setup',
-        body: const SetupRequest('bad').toJson(),
-      );
-      final (ok, status) = await call(
-        'POST',
-        '/v1/setup',
-        body: const SetupRequest('good-key').toJson(),
-      );
+    test('setup and fallback of the older clients answer 410', () async {
+      for (final path in ['/v1/setup', '/v1/fallback']) {
+        final (status, body) = await call(
+          'POST',
+          path,
+          body: const {'apiKey': 'old-key'},
+        );
 
-      expect(refused, HttpStatus.conflict);
-      expect(errorCode(error), ErrorCodes.setupInvalidApiKey);
-      expect(ok, HttpStatus.ok);
-      expect(EngineStatus.fromJson(status!).profileId, 'prof1');
+        expect(status, HttpStatus.gone);
+        expect(errorCode(body), ErrorCodes.featureRemoved);
+      }
     });
 
     const admin = {kAdminTokenHeader: adminToken};
@@ -352,11 +347,53 @@ void main() {
       expect(calls, isEmpty);
     });
 
-    test('fallback is refused while NextDNS answers', () async {
-      final (status, body) = await call('POST', '/v1/fallback');
+    test('vpn: read, choose, wait under a lock, cancel, refusals', () async {
+      var (status, body) = await call('GET', '/v1/vpn');
+      expect(status, 200);
+      expect(VpnView.fromJson(body!).current.id, 'surfshark');
+      expect(VpnView.fromJson(body).choices.first.id, kNoVpnId);
 
-      expect(status, HttpStatus.conflict);
-      expect(errorCode(body), ErrorCodes.fallbackNotAvailable);
+      (status, body) = await call('PUT', '/v1/vpn', body: {'vpn': 'mullvad'});
+      expect(status, 200);
+      expect(VpnView.fromJson(body!).current.name, 'Mullvad');
+
+      (status, body) = await call('PUT', '/v1/vpn', body: {'vpn': 'my.proxy'});
+      expect((status, errorCode(body)), (400, ErrorCodes.invalidVpn));
+      (status, body) = await call('PUT', '/v1/vpn', body: const {});
+      expect((status, errorCode(body)), (400, ErrorCodes.badRequest));
+      (status, body) = await call('DELETE', '/v1/vpn');
+      expect((status, errorCode(body)), (409, ErrorCodes.vpnNothingPending));
+      (status, _) = await call('POST', '/v1/vpn');
+      expect(status, 405);
+
+      await call(
+        'POST',
+        '/v1/blocks',
+        body: {
+          'id': 'yt',
+          'name': 'YouTube',
+          'domains': ['youtube.com'],
+        },
+      );
+      await h.engine.lockBlock(
+        'yt',
+        LockRequest(
+          duration: const Duration(minutes: 5),
+          exitPolicy: ExitPolicy.none(),
+        ),
+      );
+      (status, body) = await call('PUT', '/v1/vpn', body: {'vpn': 'nordvpn'});
+      expect(status, 200);
+      var view = VpnView.fromJson(body!);
+      expect(view.current.id, 'mullvad');
+      expect(view.pending!.vpn.id, 'nordvpn');
+      expect(view.pending!.readyAt, isNotNull);
+
+      (status, body) = await call('DELETE', '/v1/vpn');
+      view = VpnView.fromJson(body!);
+      expect(status, 200);
+      expect(view.pending, isNull);
+      expect(view.current.id, 'mullvad');
     });
   });
 
@@ -393,6 +430,42 @@ void main() {
       },
     );
 
+    test('silent connections beyond ${ApiServer.maxOpenConnections} are '
+        'closed at once', () async {
+      var refused = 0;
+      final silent = [
+        for (var i = 0; i < ApiServer.maxOpenConnections + 20; i++)
+          await Socket.connect(InternetAddress.loopbackIPv4, api.port),
+      ];
+      for (final socket in silent) {
+        socket.listen(
+          (_) {},
+          onError: (Object _) => refused++,
+          onDone: () => refused++,
+          cancelOnError: true,
+        );
+      }
+
+      await eventually(() async => refused >= 20);
+      expect(refused, 20);
+
+      for (final socket in silent) {
+        socket.destroy();
+      }
+      await eventually(
+        () async => (await call('GET', '/v1/status')).$1 == HttpStatus.ok,
+      );
+    });
+
+    test('closing frees the port', () async {
+      final port = api.port;
+      await api.close();
+      await expectLater(
+        Socket.connect(InternetAddress.loopbackIPv4, port),
+        throwsA(isA<SocketException>()),
+      );
+    });
+
     test('an unexpected error in a handler is 500 INTERNAL_ERROR; the '
         'server and the other connections go on', () async {
       final logs = <String>[];
@@ -411,12 +484,13 @@ void main() {
       final otherEvents = StreamIterator(other);
       expect(await otherEvents.moveNext(), isTrue, reason: 'first state');
 
-      h.gateway.crash = StateError('boom');
+      h.monotonic.crash = StateError('boom');
       final (status, body) = await call(
         'POST',
-        '/v1/setup',
-        body: const SetupRequest('good-key').toJson(),
+        '/v1/blocks',
+        body: CreateBlockRequest(name: 'x', domains: const ['x.com']).toJson(),
       );
+      h.monotonic.crash = null;
 
       expect(status, HttpStatus.internalServerError);
       expect(errorCode(body), ErrorCodes.internalError);

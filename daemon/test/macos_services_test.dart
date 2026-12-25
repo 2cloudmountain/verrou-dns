@@ -7,6 +7,7 @@ import 'dart:io';
 import 'package:test/test.dart';
 import 'package:verroudns_daemon/src/system/command_runner.dart';
 import 'package:verroudns_daemon/src/system/macos/launchd.dart';
+import 'package:verroudns_daemon/src/system/macos/macos_files.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_layout.dart';
 import 'package:verroudns_daemon/src/system/macos/network_watcher.dart';
 import 'package:verroudns_daemon/src/update/update_manager.dart';
@@ -201,8 +202,8 @@ void main() {
       expect(
         mac.calls,
         containsAllInOrder([
-          'chown root:wheel ${layout.installedExecutable}',
-          'chmod 755 ${layout.installedExecutable}',
+          'chown root:wheel ${layout.installedExecutable}.new',
+          'chmod 755 ${layout.installedExecutable}.new',
         ]),
       );
       expect(mac.calls, contains(startsWith('chmod 644')));
@@ -357,6 +358,54 @@ void main() {
       await watcher.stop();
       await Future<void>.delayed(const Duration(milliseconds: 400));
       expect(calls, 0);
+    });
+  });
+
+  group('files of the data folder at each start', () {
+    late Directory root;
+    late MacLayout layout;
+    late FakeMac mac;
+    late List<String> logs;
+
+    setUp(() {
+      root = Directory.systemTemp.createTempSync('verroudns_files_');
+      layout = MacLayout(dev: true, root: root.path);
+      mac = FakeMac();
+      logs = [];
+      File(layout.installedExecutable)
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('binary');
+      Directory(layout.dataDir).createSync(recursive: true);
+    });
+    tearDown(() => root.deleteSync(recursive: true));
+
+    test('a folder made again gets the rights of the installation and its '
+        'spare binary', () async {
+      await repairMacFiles(layout, mac, logs.add);
+
+      expect(mac.calls, contains(contains('chmod 711 "${layout.dataDir}"')));
+      expect(
+        mac.calls,
+        contains(contains('chmod 644 "${layout.dataPaths.clientToken.path}"')),
+      );
+      expect(
+        mac.calls,
+        contains(contains('chmod 600 "${layout.dataPaths.adminToken.path}"')),
+      );
+      expect(layout.dataPaths.logs.existsSync(), isTrue);
+      expect(File(layout.spareExecutable).readAsStringSync(), 'binary');
+      expect(logs, [contains('Copie de secours du binaire')]);
+    });
+
+    test('a spare binary in place is left alone', () async {
+      final spare = File(layout.spareExecutable)
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('spare');
+
+      await repairMacFiles(layout, mac, logs.add);
+
+      expect(spare.readAsStringSync(), 'spare');
+      expect(logs, isEmpty);
     });
   });
 }

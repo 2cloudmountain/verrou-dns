@@ -29,6 +29,20 @@ void main() {
       expect(err.toString(), isEmpty);
     });
 
+    test('a bad port is an error message, not a crash', () async {
+      for (final command in ['status', 'update']) {
+        out.clear();
+        err.clear();
+        final code = await runCli(
+          ['--port', 'abc', command],
+          out: out,
+          err: err,
+        );
+        expect(code, 64, reason: command);
+        expect(err.toString(), contains('port invalide'), reason: command);
+      }
+    }, skip: Platform.isLinux ? '« update » is not available' : null);
+
     test('no argument prints the usage and succeeds', () async {
       final code = await runCli([], out: out, err: err);
 
@@ -247,7 +261,6 @@ void main() {
         out: out,
         err: err,
         environment: env,
-        readLine: () => null,
       );
       return (code, out.toString(), err.toString());
     }
@@ -406,30 +419,48 @@ void main() {
       expect(out, isNot(contains('Démarrage programmé')));
     });
 
-    test('status, templates and setup', () async {
+    test('status and templates', () async {
       var (code, out, err) = await cli(['status']);
       expect(code, 0, reason: err);
-      expect(out, contains('pas encore configuré'));
+      expect(out, contains('mode : normal'));
+      expect(out, contains('Serveur DNS : Cloudflare joignable'));
       expect(out, contains('DryRun'));
 
       (code, out, err) = await cli(['template', 'list']);
       expect(out, contains('youtube'));
+    });
 
-      (code, out, err) = await cli(['setup']);
-      expect(code, exitUsage);
-      expect(err, contains('aucune clé'));
-
-      (code, out, err) = await cli(['setup'], env: {'NEXTDNS_API_KEY': 'bad'});
-      expect(code, exitRefused);
-      expect(err, contains(ErrorCodes.setupInvalidApiKey));
-
-      (code, out, err) = await cli(
-        ['setup'],
-        env: {'NEXTDNS_API_KEY': 'good-key'},
-      );
+    test('vpn show, set and cancel', () async {
+      var (code, out, err) = await cli(['vpn', 'show']);
       expect(code, 0, reason: err);
-      expect(out, contains('prof1'));
-      expect(out, isNot(contains('good-key')));
+      expect(out, contains('VPN autorisé : Surfshark'));
+      expect(out, contains('none (Aucun)'));
+
+      // No lock: at once.
+      (code, out, err) = await cli(['vpn', 'set', 'mullvad']);
+      expect(code, 0, reason: err);
+      expect(out, contains('VPN autorisé : Mullvad'));
+      expect(out, isNot(contains('en attente')));
+
+      await cli(['block', 'add', '--id', 'yt', '--template', 'youtube']);
+      await cli(['lock', 'add', 'yt', '--for', '10m']);
+      (code, out, err) = await cli(['vpn', 'set', 'surfshark']);
+      expect(code, 0, reason: err);
+      expect(out, contains('VPN autorisé : Mullvad'));
+      expect(out, contains('Changement en attente : Surfshark'));
+
+      (code, out, err) = await cli(['vpn', 'cancel']);
+      expect(code, 0, reason: err);
+      expect(out, isNot(contains('en attente')));
+
+      (code, out, err) = await cli(['vpn', 'cancel']);
+      expect(code, exitRefused);
+      expect(err, contains(ErrorCodes.vpnNothingPending));
+
+      (code, out, err) = await cli(['vpn', 'set']);
+      expect(code, exitUsage);
+      (code, out, err) = await cli(['vpn', 'set', 'nope']);
+      expect(code, exitRefused);
     });
 
     test('usage errors are explained', () async {

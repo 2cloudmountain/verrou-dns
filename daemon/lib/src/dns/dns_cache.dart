@@ -29,9 +29,8 @@ DnsCacheKey cacheKeyOf(DnsQuery query) => (
 /// - Served TTLs are decreased by the time spent in the cache.
 /// - Least recently used entries are evicted beyond [maxEntries].
 ///
-/// The engine must [clear] it whenever what NextDNS blocks may have changed
-/// (block transition, reconciliation), so a cached answer never outlives a
-/// newly active block by more than the time to clear.
+/// The filters are checked before the cache, so a cached answer never
+/// outlives a newly active block.
 final class DnsCache {
   DnsCache({required this._clock, this.maxEntries = 10000});
 
@@ -43,7 +42,8 @@ final class DnsCache {
 
   int get length => _entries.length;
 
-  /// A cached response for [query] with its ID and remaining TTLs, or `null`.
+  /// A cached response for [query] with its ID, question and remaining TTLs,
+  /// or `null`.
   Uint8List? lookup(DnsQuery query) {
     final key = cacheKeyOf(query);
     final entry = _entries.remove(key);
@@ -54,7 +54,7 @@ final class DnsCache {
     final aged = age == 0
         ? entry.response
         : withTtls(entry.response, entry.info, (ttl) => ttl - age);
-    return withId(aged, query.id);
+    return answerFor(query, aged);
   }
 
   /// Stores [response] (already parsed as [info]) for [query], if cacheable.

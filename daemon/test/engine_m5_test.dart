@@ -19,38 +19,17 @@ CreateBlockRequest youtube() => CreateBlockRequest(
 LockRequest lockFor(Duration d) =>
     LockRequest(duration: d, exitPolicy: ExitPolicy.none());
 
-/// Engine behaviour added in M5: `profile.json`, the degraded mode and the
+/// Engine behaviour added in M5: the degraded mode and the
 /// uninstallation (decision 009 §6, §7).
 void main() {
   late EngineHarness h;
 
   tearDown(() => h.dispose());
 
-  group('profile.json', () {
-    test('follows the profile created by the reconciliation', () async {
-      h = await EngineHarness.create();
-
-      await h.setUpNextDns();
-
-      expect(ProfileStore(h.paths.profile).read(), 'prof1');
-    });
-
-    test('is written at start from the state', () async {
-      h = await EngineHarness.create(
-        state: EngineState(blocks: const [], nextDnsProfileId: 'abc'),
-      );
-
-      await h.engine.start();
-
-      expect(ProfileStore(h.paths.profile).read(), 'abc');
-    });
-  });
-
   group('degraded mode', () {
     Future<EngineHarness> degraded({bool trustedTime = true}) =>
         EngineHarness.create(
           state: EngineState(blocks: const [], nextDnsProfileId: 'abc'),
-          apiKey: 'good-key',
           degraded: true,
           trustedTime: trustedTime,
         );
@@ -60,18 +39,15 @@ void main() {
 
       expect(h.engine.mode, EngineMode.degraded);
       expect(h.engine.status().mode, EngineMode.degraded);
-      expect(h.engine.status().fallbackAvailable, isFalse);
+      expect(h.engine.status().dnsServer, isNull);
     });
 
-    test('never reconciles: the frozen denylist stays as it is', () async {
+    test('filters nothing itself: nothing resolves anyway', () async {
       h = await degraded();
 
       await h.engine.start();
-      await h.engine.reconcile();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
 
-      expect(h.gateway.syncs, isEmpty);
-      expect(h.dns.filter, isNull, reason: 'NextDNS decides');
+      expect(h.dns.filter, isNull);
     });
 
     test('refuses every change with STATE_UNREADABLE', () async {
@@ -79,14 +55,6 @@ void main() {
 
       await expectLater(
         h.engine.createBlock(youtube()),
-        throwsCodes([ErrorCodes.stateUnreadable]),
-      );
-      await expectLater(
-        h.engine.setup('good-key'),
-        throwsCodes([ErrorCodes.stateUnreadable]),
-      );
-      await expectLater(
-        h.engine.startFallback(),
         throwsCodes([ErrorCodes.stateUnreadable]),
       );
       await expectLater(
@@ -101,6 +69,7 @@ void main() {
       await h.engine.healthTick();
 
       expect(h.paths.state.existsSync(), isFalse);
+      expect(h.stateCopy.file.existsSync(), isFalse);
     });
 
     test('records its start with the first trusted time, and keeps the '
@@ -121,8 +90,8 @@ void main() {
       );
     });
 
-    test('without a known profile, the time probe still brings the trusted '
-        'time, so the delay can elapse', () async {
+    test('the time probe brings the trusted time all along, so the delay can '
+        'elapse', () async {
       var probes = 0;
       h = await EngineHarness.create(
         degraded: true,
@@ -137,7 +106,7 @@ void main() {
       expect(h.engine.status().degradedSince, monday(10));
 
       await h.engine.healthTick();
-      expect(probes, 1, reason: 'only while no trusted time is known');
+      expect(probes, 2, reason: 'the monotonic clock may stop in sleep');
     });
 
     test('a failing time probe is logged, the health tick goes on', () async {

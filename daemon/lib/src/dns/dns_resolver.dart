@@ -14,8 +14,11 @@ enum DnsOutcome {
   /// Blocked by the anti-bypass list (always on, PLAN §4.4).
   blockedAntiBypass,
 
-  /// Blocked by the optional local filter (fallback and API-loss modes).
+  /// Blocked by the local filter: a domain of an active block.
   blockedLocally,
+
+  /// Blocked by the downloaded anti-bypass list (decision 024).
+  blockedByBypassList,
 
   /// Served from the cache.
   cached,
@@ -50,14 +53,16 @@ final class DnsQueryEvent {
 /// Answers DNS queries (PLAN §5.1). Transport-agnostic and free of `dart:io`:
 /// the sockets live in `DnsServer`.
 ///
-/// Order: anti-bypass list → local filter → cache → upstream. A blocked name
-/// gets NXDOMAIN (decision 004). The upstream is interchangeable at runtime.
+/// Order: anti-bypass list → local filter (blocks) → downloaded list →
+/// cache → upstream. A blocked name gets NXDOMAIN (decision 004). The upstream
+/// is interchangeable at runtime.
 final class DnsResolver {
   DnsResolver({
     required this._upstream,
     required this.cache,
     FilterSource? antiBypass,
     this.localFilter,
+    this.bypassFilter,
     this.maxTtl = const Duration(minutes: 5),
     this.maxUdpPayload = 1232,
     this.onQuery,
@@ -87,8 +92,8 @@ final class DnsResolver {
 
   DnsUpstream get upstream => _upstream;
 
-  /// Switches to another upstream (e.g. fallback mode and back) and clears
-  /// the cache. The caller closes the previous upstream if it is done with it.
+  /// Switches to another upstream and clears the cache. The caller closes the
+  /// previous upstream if it is done with it.
   void switchUpstream(DnsUpstream upstream) {
     _upstream = upstream;
     clearCache();
@@ -103,10 +108,26 @@ final class DnsResolver {
     cache.clear();
   }
 
-  /// The optional local filter, used in fallback and API-loss modes
-  /// (`null`: NextDNS alone decides). Checked before the cache, so a change
-  /// applies to the next query.
+  /// The domains of the active blocks (`null`: none). Checked before the
+  /// cache, so a change applies to the next query.
   FilterSource? localFilter;
+
+  /// The downloaded anti-bypass list, exceptions taken out (`null`: none).
+  /// Checked after [localFilter]: a block always wins over an exception.
+  FilterSource? bypassFilter;
+
+  /// Whether a query for [name] is answered as blocked, by any of the
+  /// filters.
+  bool blocks(String name) => _blockedBy(name) != null;
+
+  DnsOutcome? _blockedBy(String name) {
+    if (_antiBypass.blocks(name)) return DnsOutcome.blockedAntiBypass;
+    if (localFilter?.blocks(name) ?? false) return DnsOutcome.blockedLocally;
+    if (bypassFilter?.blocks(name) ?? false) {
+      return DnsOutcome.blockedByBypassList;
+    }
+    return null;
+  }
 
   /// Answers [message]. Returns `null` when nothing should be sent back
   /// (a response, or garbage without a usable header).
@@ -127,12 +148,9 @@ final class DnsResolver {
     }
     final name = query.question.name;
 
-    if (_antiBypass.blocks(name)) {
-      _emit(query.question, DnsOutcome.blockedAntiBypass);
-      return query.emptyResponse(DnsRcode.nxDomain);
-    }
-    if (localFilter?.blocks(name) ?? false) {
-      _emit(query.question, DnsOutcome.blockedLocally);
+    final blocked = _blockedBy(name);
+    if (blocked != null) {
+      _emit(query.question, blocked);
       return query.emptyResponse(DnsRcode.nxDomain);
     }
 
@@ -146,13 +164,11 @@ final class DnsResolver {
     try {
       final (response, info) = await _forward(query, upstream);
       _emit(query.question, DnsOutcome.forwarded);
-      return _fit(withId(response, query.id), query, transport, info);
+      return _fit(answerFor(query, response), query, transport, info);
     } on Object catch (e) {
-      // The upstream was replaced while this query was on its way (new
-      // NextDNS addresses, fallback mode): its socket may have been closed
-      // under it. Asked again once from the start, filters included, since
-      // the local filter may have changed with the upstream (CI,
-      // 2026-12-16).
+      // The upstream was replaced while this query was on its way : its
+      // socket may have been closed under it. Asked again once from the
+      // start, filters included (CI, 2026-12-16).
       if (!retried && !identical(_upstream, upstream)) {
         return await _resolve(message, transport, retried: true);
       }

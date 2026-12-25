@@ -6,10 +6,11 @@ import 'package:verroudns_app/src/desktop/login_item.dart';
 import 'package:verroudns_app/src/state/notifications.dart';
 import 'package:verroudns_app/src/state/providers.dart';
 import 'package:verroudns_app/src/ui/format.dart';
+import 'package:verroudns_app/src/ui/vpn_card.dart';
 import 'package:verroudns_app/src/ui/widgets.dart';
 import 'package:verroudns_core/verroudns_core.dart';
 
-/// Settings (PLAN §2.2): the NextDNS API key, the launch at login, and how
+/// Settings (PLAN §2.2): « Mon VPN », the launch at login, and how
 /// the app reaches the engine.
 class SettingsPage extends ConsumerWidget {
   const SettingsPage({super.key});
@@ -20,116 +21,12 @@ class SettingsPage extends ConsumerWidget {
     children: [
       Text('Réglages', style: Theme.of(context).textTheme.headlineSmall),
       const SizedBox(height: 16),
-      const _NextDnsCard(),
+      const VpnCard(),
       const _LoginItemCard(),
       const _NotificationsCard(),
       const _ConnectionCard(),
     ],
   );
-}
-
-class _NextDnsCard extends ConsumerStatefulWidget {
-  const _NextDnsCard();
-
-  @override
-  ConsumerState<_NextDnsCard> createState() => _NextDnsCardState();
-}
-
-class _NextDnsCardState extends ConsumerState<_NextDnsCard> {
-  final _key = TextEditingController();
-  var _visible = false;
-  var _busy = false;
-
-  @override
-  void dispose() {
-    _key.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit() async {
-    final key = _key.text.trim();
-    if (key.isEmpty) return;
-    setState(() => _busy = true);
-    try {
-      final status = await ref.read(apiProvider).setup(key);
-      // NextDNS may take seconds: the page may be gone (Riverpod refuses
-      // `ref` then). The engine's state.changed brings the status anyway.
-      if (!mounted) return;
-      ref.read(statusProvider.notifier).accept(status);
-      _key.clear();
-      showInfo(
-        context,
-        'Clé enregistrée. Profil NextDNS : ${status.profileId ?? '?'}.',
-      );
-    } on ApiException catch (e) {
-      if (mounted) showError(context, e);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final profileId = ref.watch(
-      statusProvider.select((s) => s.status?.profileId),
-    );
-    return SectionCard(
-      title: 'NextDNS',
-      icon: Icons.cloud_outlined,
-      children: [
-        Text(
-          profileId != null
-              ? 'Configuré : profil $profileId. Saisir une nouvelle '
-                    'clé la remplace.'
-              : 'Pas encore configuré. Collez votre clé API NextDNS (page '
-                    '« Account » du site NextDNS). Le moteur crée et gère un '
-                    'profil dédié.',
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          key: const ValueKey('api-key'),
-          controller: _key,
-          obscureText: !_visible,
-          autocorrect: false,
-          enableSuggestions: false,
-          enabled: !_busy,
-          decoration: InputDecoration(
-            labelText: 'Clé API NextDNS',
-            suffixIcon: IconButton(
-              tooltip: _visible ? 'Masquer' : 'Afficher',
-              icon: Icon(_visible ? Icons.visibility_off : Icons.visibility),
-              onPressed: () => setState(() => _visible = !_visible),
-            ),
-          ),
-          onChanged: (_) => setState(() {}),
-          onSubmitted: (_) => _submit(),
-        ),
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            FilledButton(
-              key: const ValueKey('api-key-save'),
-              onPressed: _busy || _key.text.trim().isEmpty ? null : _submit,
-              child: const Text('Enregistrer la clé'),
-            ),
-            if (_busy) ...[
-              const SizedBox(width: 16),
-              const SizedBox.square(
-                dimension: 20,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
-            ],
-          ],
-        ),
-        const SizedBox(height: 8),
-        Text(
-          'La clé va au moteur, qui la garde (chiffrée par le système une fois '
-          'installé). L’app ne la conserve pas.',
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
-      ],
-    );
-  }
 }
 
 class _LoginItemCard extends ConsumerStatefulWidget {

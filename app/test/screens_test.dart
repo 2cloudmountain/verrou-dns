@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -11,6 +9,9 @@ import 'package:verroudns_core/verroudns_core.dart';
 
 import 'support/fakes.dart';
 
+ChoiceChip chip(WidgetTester tester, String vpn) =>
+    tester.widget(find.byKey(ValueKey('vpn-$vpn')));
+
 void main() {
   late FakeApi api;
   late FakeEvents events;
@@ -21,29 +22,42 @@ void main() {
   });
 
   group('status', () {
-    testWidgets('shows the mode, NextDNS and the trusted time', (tester) async {
-      api.currentStatus = engineStatus(blockCount: 3, activeBlockCount: 2);
-      await pumpApp(tester, api: api, events: events);
-
-      expect(find.text('Mode : Normal'), findsOneWidget);
-      expect(find.text('Joignable'), findsOneWidget);
-      expect(find.textContaining('décembre 2026'), findsWidgets);
-      expect(find.text('abc123'), findsOneWidget);
-    });
-
-    testWidgets('not configured: a button leads to the settings', (
+    testWidgets('shows the mode, the DNS server and the trusted time', (
       tester,
     ) async {
       api.currentStatus = engineStatus(
-        mode: EngineMode.notConfigured,
-        profileId: null,
+        blockCount: 3,
+        activeBlockCount: 2,
+        bypassList: BypassListStatus(domainCount: 15458, updatedAt: engineNow),
       );
       await pumpApp(tester, api: api, events: events);
 
-      await tester.tap(find.text('Configurer NextDNS'));
-      await tester.pumpAndSettle();
+      expect(find.text('Mode : Normal'), findsOneWidget);
+      expect(find.text('Cloudflare'), findsOneWidget);
+      expect(find.textContaining('15458 domaines'), findsOneWidget);
+      expect(find.textContaining('décembre 2026'), findsWidgets);
+    });
 
-      expect(find.text('Clé API NextDNS'), findsOneWidget);
+    testWidgets('an outage of the DNS servers and a list problem are said', (
+      tester,
+    ) async {
+      api.currentStatus = engineStatus(
+        dnsReachable: false,
+        bypassList: const BypassListStatus(
+          domainCount: 0,
+          updatedAt: null,
+          warning: 'Liste absente pour l’essai.',
+        ),
+      );
+      await pumpApp(tester, api: api, events: events);
+
+      expect(
+        find.textContaining('Aucun serveur DNS ne répond'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Aucun ne répond depuis'), findsOneWidget);
+      expect(find.text('Liste absente pour l’essai.'), findsOneWidget);
+      expect(find.text('Absente'), findsOneWidget);
     });
 
     testWidgets('an unreachable engine is said on every screen', (
@@ -63,10 +77,10 @@ void main() {
     testWidgets('a state.changed event updates the screen', (tester) async {
       await pumpApp(tester, api: api, events: events);
 
-      events.emit(StateChanged(engineStatus(mode: EngineMode.apiAccessLost)));
+      events.emit(StateChanged(engineStatus(mode: EngineMode.degraded)));
       await tester.pump();
 
-      expect(find.text('Mode : Accès à NextDNS perdu'), findsOneWidget);
+      expect(find.text('Mode : Mode dégradé'), findsOneWidget);
     });
 
     testWidgets('a build mismatch is pointed out', (tester) async {
@@ -74,42 +88,6 @@ void main() {
       await pumpApp(tester, api: api, events: events);
 
       expect(find.textContaining('VERROU_DEV'), findsOneWidget);
-    });
-
-    testWidgets('the fallback mode starts with a challenge', (tester) async {
-      api
-        ..currentStatus = engineStatus(
-          nextDnsReachable: false,
-          fallbackAvailable: true,
-        )
-        ..exitAnswer = ExitChallengeStarted(challengeImage(length: 500));
-      await pumpApp(tester, api: api, events: events);
-
-      await tester.tap(find.text('Activer le mode secours…'));
-      await tester.pumpAndSettle();
-
-      expect(api.calls, contains('startFallback'));
-      expect(find.byType(ChallengePage), findsOneWidget);
-      expect(find.textContaining('500 caractères'), findsWidgets);
-    });
-
-    testWidgets('the fallback card gives the delays of this build', (
-      tester,
-    ) async {
-      api.currentStatus = engineStatus(nextDnsReachable: false);
-      await pumpApp(tester, api: api, events: events);
-
-      expect(
-        find.textContaining(
-          'disponible après ${formatDuration(FallbackDelays.availableAfter)}',
-        ),
-        findsOneWidget,
-      );
-    });
-
-    testWidgets('no fallback button while NextDNS answers', (tester) async {
-      await pumpApp(tester, api: api, events: events);
-      expect(find.textContaining('mode secours'), findsNothing);
     });
   });
 
@@ -129,6 +107,27 @@ void main() {
       expect(find.textContaining('désactivé'), findsOneWidget);
       expect(find.text('Actif'), findsOneWidget);
       expect(find.text('Inactif'), findsOneWidget);
+    });
+
+    testWidgets('a list that failed once comes back with the next status', (
+      tester,
+    ) async {
+      api
+        ..currentBlocks = [view(testBlock())]
+        ..blocksError = ApiException(
+          503,
+          ApiError(ErrorCodes.internalError, 'Occupé.'),
+        );
+      await pumpApp(tester, api: api, events: events);
+      await goTo(tester, 'Blocs');
+      expect(find.text('Occupé.'), findsOneWidget);
+
+      api.blocksError = null;
+      await ProviderScope.containerOf(
+        tester.element(find.byType(NavigationRail)),
+      ).read(statusProvider.notifier).refresh();
+      await tester.pumpAndSettle();
+      expect(find.text('YouTube'), findsOneWidget);
     });
 
     testWidgets('a new block from a template is filled, then created', (
@@ -181,7 +180,10 @@ void main() {
       await tapVisible(tester, find.byKey(const ValueKey('block-save')));
       await tester.pumpAndSettle();
 
-      expect(api.updated?.domains, ['youtu.be', 'youtube.com']);
+      expect(api.updated?.toJson(), {
+        'addDomains': ['youtu.be'],
+        'removeDomains': ['ytimg.com'],
+      });
       expect(api.updated?.name, isNull);
     });
 
@@ -325,7 +327,9 @@ void main() {
       await tapVisible(tester, find.byKey(const ValueKey('block-save')));
       await tester.pumpAndSettle();
 
-      expect(api.updated?.domains, ['youtu.be', 'youtube.com', 'ytimg.com']);
+      expect(api.updated?.toJson(), {
+        'addDomains': ['youtu.be'],
+      });
     });
 
     testWidgets('pushing back the end keeps the unsaved edits', (tester) async {
@@ -418,39 +422,70 @@ void main() {
   });
 
   group('settings', () {
-    testWidgets('the API key goes to the engine and is not kept', (
+    testWidgets('Mon VPN: without a lock, a choice applies at once', (
       tester,
     ) async {
       await pumpApp(tester, api: api, events: events);
       await goTo(tester, 'Réglages');
+      expect(chip(tester, 'surfshark').selected, isTrue);
 
-      await tester.enterText(find.byKey(const ValueKey('api-key')), ' k3y ');
-      await tester.pump();
-      await tapVisible(tester, find.byKey(const ValueKey('api-key-save')));
+      await tapVisible(tester, find.byKey(const ValueKey('vpn-mullvad')));
       await tester.pumpAndSettle();
 
-      expect(api.setupKey, 'k3y');
-      expect(find.text(' k3y '), findsNothing);
-      expect(find.textContaining('Clé enregistrée'), findsOneWidget);
+      expect(api.calls, contains('setVpn mullvad'));
+      expect(chip(tester, 'mullvad').selected, isTrue);
+      expect(chip(tester, 'surfshark').selected, isFalse);
+      expect(find.byKey(const ValueKey('vpn-cancel')), findsNothing);
     });
 
-    testWidgets('leaving the settings while the key is saved does not fail', (
-      tester,
-    ) async {
-      api.setupGate = Completer<void>();
+    testWidgets('Mon VPN: under a lock, the change is confirmed, waits and '
+        'can be cancelled', (tester) async {
+      api
+        ..currentStatus = engineStatus(blockCount: 1, lockedBlockCount: 1)
+        ..vpnWaits = true;
       await pumpApp(tester, api: api, events: events);
       await goTo(tester, 'Réglages');
-      await tester.enterText(find.byKey(const ValueKey('api-key')), 'k3y');
-      await tester.pump();
-      await tapVisible(tester, find.byKey(const ValueKey('api-key-save')));
-      await tester.pump();
 
-      await goTo(tester, 'Blocs');
-      api.setupGate!.complete();
+      await tapVisible(tester, find.byKey(const ValueKey('vpn-mullvad')));
       await tester.pumpAndSettle();
+      expect(
+        find.textContaining(formatDuration(kLockedVpnChangeDelay)),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Retour'));
+      await tester.pumpAndSettle();
+      expect(api.calls, isNot(contains('setVpn mullvad')));
 
-      expect(api.setupKey, 'k3y');
-      expect(tester.takeException(), isNull);
+      await tapVisible(tester, find.byKey(const ValueKey('vpn-mullvad')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('vpn-confirm')));
+      await tester.pumpAndSettle();
+      expect(api.calls, contains('setVpn mullvad'));
+      expect(chip(tester, 'surfshark').selected, isTrue);
+      expect(find.textContaining('Mullvad'), findsWidgets);
+      expect(find.textContaining('sera autorisé le'), findsOneWidget);
+
+      await tapVisible(tester, find.byKey(const ValueKey('vpn-cancel')));
+      await tester.pumpAndSettle();
+      expect(api.calls, contains('cancelVpnChange'));
+      expect(find.textContaining('sera autorisé le'), findsNothing);
+    });
+
+    testWidgets('Mon VPN: a refusal is shown, a degraded engine is '
+        'read-only', (tester) async {
+      await pumpApp(tester, api: api, events: events);
+      await goTo(tester, 'Réglages');
+      api.nextError = ApiException(
+        409,
+        ApiError(ErrorCodes.invalidVpn, 'VPN refusé pour l’essai.'),
+      );
+      await tapVisible(tester, find.byKey(const ValueKey('vpn-mullvad')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('VPN refusé'), findsOneWidget);
+
+      events.emit(StateChanged(engineStatus(mode: EngineMode.degraded)));
+      await tester.pumpAndSettle();
+      expect(chip(tester, 'mullvad').onSelected, isNull);
     });
 
     testWidgets('the launch at login is switched on', (tester) async {

@@ -95,7 +95,9 @@ final class StatusController extends Notifier<StatusSnapshot> {
     final eventSubscription = events.events.listen((event) {
       if (event is StateChanged) {
         accept(event.status);
-        ref.invalidate(blocksProvider);
+        ref
+          ..invalidate(blocksProvider)
+          ..invalidate(vpnProvider);
       }
     });
     final timer = Timer.periodic(
@@ -129,15 +131,23 @@ final class StatusController extends Notifier<StatusSnapshot> {
     }
   }
 
-  /// Takes a fresh status: fetched, from an event, or returned by another
-  /// call (setup).
+  /// Takes a fresh status: fetched, or from an event.
   void accept(EngineStatus status) {
     final wasReachable = state.isReachable;
     state = StatusSnapshot(
       status: status,
       receivedAt: ref.read(monotonicClockProvider)(),
     );
-    if (!wasReachable) ref.invalidate(blocksProvider);
+    // Fetched again too when only that one failed: nothing else would.
+    void fetchAgain(FutureProvider<Object> provider) {
+      final value = ref.read(provider);
+      if (!wasReachable || (value.hasError && !value.isLoading)) {
+        ref.invalidate(provider);
+      }
+    }
+
+    fetchAgain(blocksProvider);
+    fetchAgain(vpnProvider);
   }
 }
 
@@ -166,6 +176,11 @@ final blocksProvider = FutureProvider<List<BlockView>>((ref) async {
     (a, b) => a.block.name.toLowerCase().compareTo(b.block.name.toLowerCase()),
   );
 });
+
+/// « Mon VPN ». Fetched again on every `state.changed`.
+final vpnProvider = FutureProvider<VpnView>(
+  (ref) => ref.watch(apiProvider).vpn(),
+);
 
 final templatesProvider = FutureProvider<List<BlockTemplate>>(
   (ref) => ref.watch(apiProvider).templates(),

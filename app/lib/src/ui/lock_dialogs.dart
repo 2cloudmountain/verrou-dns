@@ -13,7 +13,7 @@ import 'package:verroudns_core/verroudns_core.dart';
 Future<LockRequest?> showLockDialog(
   BuildContext context, {
   required String blockName,
-  required DateTime now,
+  required DateTime Function() now,
   required bool hasTrustedTime,
   Schedule schedule = const AlwaysSchedule(),
   bool startLaterOnly = false,
@@ -47,8 +47,8 @@ class LockDialog extends StatefulWidget {
   /// The block's saved schedule: a lock during the time ranges follows it.
   final Schedule schedule;
 
-  /// The engine's time, for "until" and the checks.
-  final DateTime now;
+  /// The engine's time now, for "until" and the checks.
+  final DateTime Function() now;
 
   /// Whether the engine has a trusted time. Without it, the end of the lock
   /// is counted from the computer's clock (decision 015, §5.3).
@@ -115,12 +115,14 @@ class _LockDialogState extends State<LockDialog> {
   );
 
   Future<DateTime?> _pickDateTime(DateTime? current) async {
-    final start = (current ?? widget.now).toLocal();
+    final now = widget.now();
+    final start = (current == null || current.isBefore(now) ? now : current)
+        .toLocal();
     final date = await showDatePicker(
       context: context,
       initialDate: start,
-      firstDate: widget.now.toLocal(),
-      lastDate: widget.now.toLocal().add(const Duration(days: 3660)),
+      firstDate: now.toLocal(),
+      lastDate: now.toLocal().add(const Duration(days: 3660)),
     );
     if (date == null || !mounted) return null;
     final time = await showTimePicker(
@@ -139,25 +141,25 @@ class _LockDialogState extends State<LockDialog> {
 
   Future<void> _pickUntil() async {
     final picked = await _pickDateTime(_until);
-    if (picked != null) setState(() => _until = picked);
+    if (picked != null) _change(() => _until = picked);
   }
 
   Future<void> _pickStart() async {
     final picked = await _pickDateTime(_startsAt);
-    if (picked != null) setState(() => _startsAt = picked);
+    if (picked != null) _change(() => _startsAt = picked);
   }
 
+  // The end shown follows the time: a duration counts from the click.
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => Ticking(builder: _dialog);
+
+  Widget _dialog(BuildContext context) {
+    final now = widget.now();
     final form = _form;
-    final errors = lockFormErrors(
-      form,
-      now: widget.now,
-      schedule: widget.schedule,
-    );
+    final errors = lockFormErrors(form, now: now, schedule: widget.schedule);
     final request = errors.isEmpty ? form.toRequest() : null;
-    final start = form.startAt(widget.now);
-    final end = request == null ? null : form.endAt(widget.now);
+    final start = form.startAt(now);
+    final end = request == null ? null : form.endAt(now);
     final duringSlots = _mode == LockMode.duringSlots;
     final titleSmall = Theme.of(context).textTheme.titleSmall;
     return AlertDialog(
@@ -200,7 +202,7 @@ class _LockDialogState extends State<LockDialog> {
                   ),
                 ],
                 selected: {_mode},
-                onSelectionChanged: (s) => setState(() => _mode = s.single),
+                onSelectionChanged: (s) => _change(() => _mode = s.single),
               ),
               const SizedBox(height: 8),
               Text(
@@ -226,7 +228,7 @@ class _LockDialogState extends State<LockDialog> {
                         key: ValueKey('freeze-${choice.inMinutes}'),
                         label: Text(freezeLabel(choice)),
                         selected: _freeze == choice,
-                        onSelected: (_) => setState(() => _freeze = choice),
+                        onSelected: (_) => _change(() => _freeze = choice),
                       ),
                   ],
                 ),
@@ -246,7 +248,7 @@ class _LockDialogState extends State<LockDialog> {
                   ],
                   selected: {_useDuration},
                   onSelectionChanged: (s) =>
-                      setState(() => _useDuration = s.single),
+                      _change(() => _useDuration = s.single),
                 ),
                 const SizedBox(height: 12),
                 if (_useDuration)
@@ -268,7 +270,7 @@ class _LockDialogState extends State<LockDialog> {
                 value: _startLater,
                 onChanged: widget.startLaterOnly
                     ? null
-                    : (v) => setState(() => _startLater = v ?? false),
+                    : (v) => _change(() => _startLater = v ?? false),
                 title: const Text('Démarrer plus tard'),
                 subtitle: _startLater
                     ? Align(
@@ -298,7 +300,7 @@ class _LockDialogState extends State<LockDialog> {
                 key: const ValueKey('lock-password'),
                 contentPadding: EdgeInsets.zero,
                 value: _passwordEnabled,
-                onChanged: (v) => setState(() => _passwordEnabled = v ?? false),
+                onChanged: (v) => _change(() => _passwordEnabled = v ?? false),
                 title: const Text('Mot de passe d’un tiers'),
                 subtitle: _passwordEnabled
                     ? Column(
@@ -342,7 +344,7 @@ class _LockDialogState extends State<LockDialog> {
               CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
                 value: _textEnabled,
-                onChanged: (v) => setState(() => _textEnabled = v ?? false),
+                onChanged: (v) => _change(() => _textEnabled = v ?? false),
                 title: Text(
                   _passwordEnabled
                       ? 'Puis recopier un texte aléatoire'
@@ -364,8 +366,7 @@ class _LockDialogState extends State<LockDialog> {
               CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
                 value: _countdownEnabled,
-                onChanged: (v) =>
-                    setState(() => _countdownEnabled = v ?? false),
+                onChanged: (v) => _change(() => _countdownEnabled = v ?? false),
                 title: const Text('Puis attendre un compte à rebours'),
                 subtitle: _countdownEnabled
                     ? Row(
@@ -464,7 +465,13 @@ class _LockDialogState extends State<LockDialog> {
     );
   }
 
-  void _refresh() => setState(() {});
+  void _refresh() => _change(() {});
+
+  /// Every change of the terms asks for « J’ai compris » again.
+  void _change(void Function() change) => setState(() {
+    change();
+    _understood = false;
+  });
 }
 
 /// Asks for the new freeze of a lock during the time ranges. While the lock
@@ -494,6 +501,7 @@ class _FreezeDialogState extends State<_FreezeDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
     title: const Text('Gel avant chaque créneau'),
     content: SizedBox(
       width: 440,
@@ -577,6 +585,7 @@ class _ExitPasswordDialogState extends State<_ExitPasswordDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
     title: const Text('Mot de passe du tiers'),
     content: SizedBox(
       width: 420,
@@ -623,15 +632,24 @@ class _ExitPasswordDialogState extends State<_ExitPasswordDialog> {
 Future<ExtendLockRequest?> showExtendLockDialog(
   BuildContext context, {
   required DateTime currentEnd,
+  required bool allowsExit,
 }) => showDialog<ExtendLockRequest>(
   context: context,
-  builder: (_) => ExtendLockDialog(currentEnd: currentEnd),
+  builder: (_) =>
+      ExtendLockDialog(currentEnd: currentEnd, allowsExit: allowsExit),
 );
 
 class ExtendLockDialog extends StatefulWidget {
-  const ExtendLockDialog({required this.currentEnd, super.key});
+  const ExtendLockDialog({
+    required this.currentEnd,
+    required this.allowsExit,
+    super.key,
+  });
 
   final DateTime currentEnd;
+
+  /// Whether the lock has an early exit: without one, it is said again.
+  final bool allowsExit;
 
   @override
   State<ExtendLockDialog> createState() => _ExtendLockDialogState();
@@ -654,6 +672,7 @@ class _ExtendLockDialogState extends State<ExtendLockDialog> {
     final extendBy = _extendBy.value;
     final valid = extendBy != null && extendBy > Duration.zero;
     return AlertDialog(
+      scrollable: true,
       title: const Text('Repousser la fin du verrou'),
       content: SizedBox(
         width: 480,
@@ -672,6 +691,14 @@ class _ExtendLockDialogState extends State<ExtendLockDialog> {
               ),
             const SizedBox(height: 8),
             const Text('On ne pourra pas l’avancer ensuite.'),
+            if (!widget.allowsExit) ...[
+              const SizedBox(height: 12),
+              const Notice(
+                'Sans sortie de secours, rien ne lèvera ce verrou avant sa '
+                'nouvelle fin.',
+                kind: NoticeKind.warning,
+              ),
+            ],
           ],
         ),
       ),

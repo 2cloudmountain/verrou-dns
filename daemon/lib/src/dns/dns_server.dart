@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
 import 'package:verroudns_daemon/src/dns/dns_message.dart';
 import 'package:verroudns_daemon/src/dns/dns_resolver.dart';
 
@@ -16,6 +17,8 @@ final class DnsServer {
     this.tcpIdleTimeout,
     this._maxTcpConnections,
     this._maxPendingQueries,
+    this._log,
+    this._onError,
   );
 
   /// Default bound of [bind]'s `maxPendingQueries` (decision 015, F15).
@@ -29,6 +32,9 @@ final class DnsServer {
   /// answer; beyond, a query gets SERVFAIL at once instead of waiting, so a
   /// flood cannot make the daemon pile up work and memory (decision 015,
   /// F15).
+  ///
+  /// A socket the system closes later is opened again; [onError] gets the
+  /// problem as long as that fails, then `null`.
   static Future<DnsServer> bind({
     required DnsResolver resolver,
     required List<InternetAddress> addresses,
@@ -36,6 +42,8 @@ final class DnsServer {
     Duration tcpIdleTimeout = const Duration(seconds: 10),
     int maxTcpConnections = 64,
     int maxPendingQueries = defaultMaxPendingQueries,
+    void Function(String message)? log,
+    void Function(String? error)? onError,
   }) async {
     if (addresses.isEmpty) {
       throw ArgumentError.value(addresses, 'addresses', 'is empty');
@@ -53,11 +61,7 @@ final class DnsServer {
           // 127.0.0.1:53 even when a user program holds *:53, and the
           // precise address wins; two identical binds still fail (decision
           // 015, F8, to check in the VM: M-17).
-          final socket = await RawDatagramSocket.bind(
-            address,
-            chosen,
-            reuseAddress: Platform.isMacOS,
-          );
+          final socket = await _bindUdp(address, chosen);
           udp.add(socket);
           chosen = socket.port;
           tcp.add(await ServerSocket.bind(address, chosen));
@@ -78,12 +82,19 @@ final class DnsServer {
         tcpIdleTimeout,
         maxTcpConnections,
         maxPendingQueries,
+        log ?? (_) {},
+        onError ?? (_) {},
       );
       udp.forEach(server._serveUdp);
       tcp.forEach(server._serveTcp);
       return server;
     }
   }
+
+  static Future<RawDatagramSocket> _bindUdp(
+    InternetAddress address,
+    int port,
+  ) => RawDatagramSocket.bind(address, port, reuseAddress: Platform.isMacOS);
 
   final DnsResolver resolver;
 
@@ -92,11 +103,19 @@ final class DnsServer {
   final Duration tcpIdleTimeout;
   final int _maxTcpConnections;
   final int _maxPendingQueries;
+  final void Function(String message) _log;
+  final void Function(String? error) _onError;
 
-  final _udpSockets = <RawDatagramSocket>[];
-  final _tcpServers = <ServerSocket>[];
+  final _udpSockets = <InternetAddress, RawDatagramSocket>{};
+  final _tcpServers = <InternetAddress, ServerSocket>{};
   final _tcpClients = <Socket>{};
   bool _closed = false;
+
+  /// Sockets being opened again (« UDP 127.0.0.1 »).
+  final _lost = <String>{};
+
+  /// Those already logged: one line each, not one per loss.
+  final _reported = <String>{};
 
   /// Queries waiting for their answer, UDP and TCP together.
   int _pending = 0;
@@ -126,52 +145,107 @@ final class DnsServer {
   }
 
   void _serveUdp(RawDatagramSocket socket) {
-    _udpSockets.add(socket);
+    final address = socket.address;
+    _udpSockets[address] = socket;
     socket.listen(
       (event) {
         if (event != RawSocketEvent.read) return;
         Datagram? datagram;
         while ((datagram = socket.receive()) != null) {
           final d = datagram!;
-          unawaited(_answerUdp(socket, d));
+          unawaited(_answerUdp(address, d));
         }
       },
       // Windows reports ICMP "port unreachable" from a previous send as an
-      // error on the socket: ignore, the server must keep running.
+      // error on the socket: the server must keep running.
       onError: (Object _) {},
+      // dart:io closes the socket after any error, a failed send included.
+      onDone: () => unawaited(
+        _reopen(
+          'UDP ${address.address}',
+          () async => _serveUdp(await _bindUdp(address, port)),
+        ),
+      ),
     );
+    if (_closed) socket.close();
   }
 
-  Future<void> _answerUdp(RawDatagramSocket socket, Datagram datagram) async {
+  /// Opens a lost socket again, every second until it works: without it,
+  /// nothing would answer any more.
+  Future<void> _reopen(String what, Future<void> Function() open) async {
+    if (_closed) return;
+    if (_reported.add(what)) {
+      _log('DNS local : $what interrompu par le système, réouverture.');
+    }
+    _lost.add(what);
+    while (!_closed) {
+      try {
+        await open();
+        _lost.remove(what);
+        if (_lost.isEmpty) _onError(null);
+        return;
+      } on SocketException catch (e) {
+        _onError(
+          'DNS local : $what interrompu (${e.osError?.message ?? e.message})',
+        );
+        await Future<void>.delayed(const Duration(seconds: 1));
+      }
+    }
+  }
+
+  /// Closes the listening sockets as an error of the system does.
+  @visibleForTesting
+  Future<void> loseSockets() async {
+    for (final socket in _udpSockets.values.toList()) {
+      socket.close();
+    }
+    for (final server in _tcpServers.values.toList()) {
+      await server.close();
+    }
+  }
+
+  Future<void> _answerUdp(InternetAddress address, Datagram datagram) async {
     final response = await _resolve(datagram.data, DnsTransport.udp);
     if (response == null || _closed) return;
     try {
-      socket.send(response, datagram.address, datagram.port);
+      // The socket of now: the first one may have been replaced meanwhile.
+      _udpSockets[address]?.send(response, datagram.address, datagram.port);
     } on SocketException {
       // Client gone: nothing to do.
     }
   }
 
   void _serveTcp(ServerSocket server) {
-    _tcpServers.add(server);
-    server.listen((client) {
-      if (_tcpClients.length >= _maxTcpConnections) {
-        client.destroy();
-        return;
-      }
-      _tcpClients.add(client);
-      _TcpConnection(this, client).start();
-    }, onError: (Object _) {});
+    final address = server.address;
+    _tcpServers[address] = server;
+    server.listen(
+      (client) {
+        if (_closed || _tcpClients.length >= _maxTcpConnections) {
+          client.destroy();
+          return;
+        }
+        _tcpClients.add(client);
+        _TcpConnection(this, client).start();
+      },
+      onError: (Object _) {},
+      onDone: () => unawaited(
+        _reopen(
+          'TCP ${address.address}',
+          () async => _serveTcp(await ServerSocket.bind(address, port)),
+        ),
+      ),
+    );
+    if (_closed) unawaited(server.close());
   }
 
   /// Stops listening and closes every connection.
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
-    for (final s in _udpSockets) {
+    for (final s in _udpSockets.values) {
       s.close();
     }
-    for (final s in _tcpServers) {
+    for (final s in _tcpServers.values) {
       await s.close();
     }
     for (final c in _tcpClients.toList()) {
@@ -192,6 +266,9 @@ final class _TcpConnection {
   Timer? _idle;
   int _pending = 0;
 
+  /// The client sent all its queries, and may still wait for the answers.
+  bool _ended = false;
+
   void start() {
     // A write to a client that already hung up fails later, through `done`
     // ("Broken pipe"). Unobserved, that error would stop the whole daemon:
@@ -201,7 +278,10 @@ final class _TcpConnection {
     _socket.listen(
       _onData,
       onError: (Object _) => _close(),
-      onDone: _close,
+      onDone: () {
+        _ended = true;
+        if (_pending == 0) _close();
+      },
       cancelOnError: true,
     );
   }
@@ -233,7 +313,18 @@ final class _TcpConnection {
     } finally {
       _pending--;
       _resetIdle();
+      if (_ended && _pending == 0) unawaited(_finish());
     }
+  }
+
+  /// Sends what is left, then closes; the idle timer bounds the wait.
+  Future<void> _finish() async {
+    try {
+      await _socket.flush();
+    } on Object {
+      // Client gone.
+    }
+    _close();
   }
 
   void _resetIdle() {

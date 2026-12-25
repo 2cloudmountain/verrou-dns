@@ -2,9 +2,9 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:verroudns_core/verroudns_core.dart';
+import 'package:verroudns_daemon/src/bypass/bypass_list_source.dart';
 import 'package:verroudns_daemon/src/cli/api_client.dart';
 import 'package:verroudns_daemon/src/cli/cli_format.dart';
-import 'package:verroudns_daemon/src/net/install_bootstrap.dart';
 import 'package:verroudns_daemon/src/storage/client_token.dart';
 import 'package:verroudns_daemon/src/system/command_runner.dart';
 import 'package:verroudns_daemon/src/system/install_refused.dart';
@@ -16,6 +16,7 @@ import 'package:verroudns_daemon/src/system/macos/macos_system_adapter.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_tools.dart';
 import 'package:verroudns_daemon/src/system/macos/macos_uninstaller.dart';
 import 'package:verroudns_daemon/src/system/open_file_limit.dart';
+import 'package:verroudns_daemon/src/system/orphan_restore.dart';
 import 'package:verroudns_daemon/src/system/protected_domains.dart';
 import 'package:verroudns_daemon/src/system/system_adapter.dart';
 import 'package:verroudns_daemon/src/system/uninstall_marker.dart';
@@ -86,7 +87,7 @@ Future<int> macInstall({
       sourceExecutable: File(Platform.resolvedExecutable),
       port53Occupant: () => macPort53Occupant(quiet),
       nextDnsLeftovers: () => nextDnsLeftovers(quiet),
-      resolveNextDns: resolveForInstall,
+      downloadBypassList: downloadBypassListForInstall,
     ),
     launchd: LaunchdControl(commands),
     commands: commands,
@@ -119,7 +120,7 @@ Future<int> macInstall({
   out
     ..writeln(formatStatus(status))
     ..writeln()
-    ..writeln('Installé. Configurer NextDNS : ${layout.executableName} setup');
+    ..writeln('Installé. Créer les blocs dans l’application.');
   if (kVerrouDev) {
     out.writeln(
       'Mode dev : coupe-circuit = créer le fichier '
@@ -186,7 +187,17 @@ Future<int> macUninstall({
       return 1;
     }
   } else {
-    out.writeln('Aucun service VerrouDNS : nettoyage des fichiers seulement.');
+    out.writeln('Aucun service VerrouDNS : restauration, puis nettoyage.');
+    final restored = await restoreWithoutEngine(
+      system: realMacAdapter(layout, log: out.writeln),
+      dataDir: layout.dataPaths.directory,
+      log: out.writeln,
+    );
+    if (!restored) {
+      err.writeln('Données gardées dans ${layout.dataDir}.');
+      _printEmergency(err, layout);
+      return 1;
+    }
   }
   _printReport(out, layout);
   await _removeLeftovers(out, layout);
@@ -333,6 +344,7 @@ Future<void> _removeLeftovers(StringSink out, MacLayout layout) async {
   await _remove(out, layout.commandLink);
   await _remove(out, layout.installedExecutable);
   await _remove(out, layout.dataDir);
+  await _remove(out, layout.stateCopyDir);
 }
 
 Future<void> _remove(StringSink out, String path) async {
@@ -366,7 +378,7 @@ List<String> macEmergencyCommands(MacLayout layout) {
     'networksetup -listallnetworkservices   (puis, pour chaque service :)',
     'sudo networksetup -setdnsservers "<service>" Empty',
     'sudo rm -f ${files.join(' ')}',
-    'sudo rm -rf "${layout.dataDir}"',
+    'sudo rm -rf "${layout.dataDir}" "${layout.stateCopyDir}"',
   ];
 }
 

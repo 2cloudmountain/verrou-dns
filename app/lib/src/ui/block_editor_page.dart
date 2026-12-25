@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:verroudns_app/src/api/api_client.dart';
@@ -30,48 +33,84 @@ class BlockEditorPage extends ConsumerStatefulWidget {
 }
 
 class _BlockEditorPageState extends ConsumerState<BlockEditorPage> {
-  late final TextEditingController _name;
-  late List<String> _domains;
-  late Schedule _schedule;
-  late bool _enabled;
+  final _name = TextEditingController();
+
+  /// A domain typed, not added yet: kept here, so that scrolling the field
+  /// away does not lose it.
+  final _domainInput = TextEditingController();
+  List<String> _domains = const [];
+  Schedule _schedule = const AlwaysSchedule();
+  bool _enabled = true;
 
   /// A disabled block enables itself then (`null`: no scheduled start).
   DateTime? _enableAt;
   var _busy = false;
 
-  /// The saved block (`null` while creating).
+  /// The block as the engine has it now (`null` while creating). Only a
+  /// field that differs from it was changed by the user: see [_follow].
   BlockView? _saved;
 
   @override
   void initState() {
     super.initState();
     _saved = widget.initial;
-    final block = widget.initial?.block;
-    _name = TextEditingController(
-      text: block?.name ?? widget.template?.name ?? '',
-    );
-    _domains = [...?(block?.domains ?? widget.template?.domains)];
-    _schedule = block?.schedule ?? const AlwaysSchedule();
-    _enabled = block?.enabled ?? true;
-    _enableAt = block?.enableAt;
+    _resetFrom(widget.initial?.block);
+    _domainInput.addListener(() => setState(() {}));
+    // Not while a list is being fetched again: the old one is older than
+    // what a save has just returned.
+    ref.listenManual(blocksProvider, fireImmediately: true, (_, blocks) {
+      if (blocks.isLoading || blocks.hasError) return;
+      _follow(blocks.value ?? const []);
+    });
   }
 
   @override
   void dispose() {
     _name.dispose();
+    _domainInput.dispose();
     super.dispose();
   }
 
   bool get _creating => _saved == null;
 
-  /// The saved block as the engine has it now (`state.changed` refetches).
-  BlockView? _live(List<BlockView>? blocks) {
-    final saved = _saved;
-    if (saved == null) return null;
-    for (final view in blocks ?? const <BlockView>[]) {
-      if (view.block.id == saved.block.id) return view;
+  /// Takes the block from a fresh list. The fields the user did not touch
+  /// follow the engine (another client, a scheduled start…): otherwise the
+  /// next save would undo that change. The touched ones stay.
+  void _follow(List<BlockView> blocks) {
+    final base = _saved?.block;
+    if (base == null) return;
+    for (final view in blocks) {
+      if (view.block.id != base.id) continue;
+      final live = view.block;
+      setState(() {
+        if (_name.text.trim() == base.name && live.name != base.name) {
+          _name.text = live.name;
+        }
+        if (!setEquals(base.domains, live.domains)) {
+          final added = _domains.toSet().difference(base.domains);
+          final removed = base.domains.difference(_domains.toSet());
+          _domains = {...live.domains.difference(removed), ...added}.toList()
+            ..sort();
+        }
+        if (_schedule == base.schedule) _schedule = live.schedule;
+        if (_enabled == base.enabled) _enabled = live.enabled;
+        if (_enableAt == base.enableAt) _enableAt = live.enableAt;
+        _saved = view;
+      });
+      return;
     }
-    return saved;
+  }
+
+  /// Whether leaving the page would lose something the user did.
+  bool get _hasEdits {
+    if (_domainInput.text.trim().isNotEmpty) return true;
+    final saved = _saved?.block;
+    if (saved != null) return _isDirty(saved);
+    final template = widget.template;
+    return _name.text.trim() != (template?.name ?? '') ||
+        !setEquals(_domains.toSet(), {...?template?.domains}) ||
+        _schedule != const AlwaysSchedule() ||
+        !_enabled;
   }
 
   bool _isDirty(Block saved) =>
@@ -79,13 +118,10 @@ class _BlockEditorPageState extends ConsumerState<BlockEditorPage> {
       _schedule != saved.schedule ||
       _enabled != saved.enabled ||
       _effectiveEnableAt != saved.enableAt ||
-      !_sameDomains(saved.domains);
+      !setEquals(_domains.toSet(), saved.domains);
 
   /// The scheduled start to save: only a disabled block has one.
   DateTime? get _effectiveEnableAt => _enabled ? null : _enableAt;
-
-  bool _sameDomains(Set<String> domains) =>
-      domains.length == _domains.length && domains.containsAll(_domains);
 
   /// Problems before saving: invalid name, and the hardening rules when
   /// [saved] is locked. [trustedNow] is the engine's trusted time, `null`
@@ -93,6 +129,11 @@ class _BlockEditorPageState extends ConsumerState<BlockEditorPage> {
   List<String> _problems(Block? saved, DateTime? trustedNow) {
     final name = _name.text.trim();
     if (name.isEmpty) return const ['Donnez un nom au bloc.'];
+    if (_domainInput.text.trim().isNotEmpty) {
+      return const [
+        'Domaine saisi mais pas ajouté : « Ajouter », ou videz le champ.',
+      ];
+    }
     if (saved == null) return const [];
     try {
       final candidate = saved.copyWith(
@@ -153,7 +194,8 @@ class _BlockEditorPageState extends ConsumerState<BlockEditorPage> {
             saved.id,
             UpdateBlockRequest(
               name: name != saved.name ? name : null,
-              domains: _sameDomains(saved.domains) ? null : _domains,
+              addDomains: _domains.toSet().difference(saved.domains),
+              removeDomains: saved.domains.difference(_domains.toSet()),
               schedule: _schedule != saved.schedule ? _schedule : null,
               enabled: _enabled != saved.enabled ? _enabled : null,
               enableAt: _effectiveEnableAt != saved.enableAt
@@ -176,18 +218,32 @@ class _BlockEditorPageState extends ConsumerState<BlockEditorPage> {
     );
   });
 
-  void _resetFrom(Block block) {
-    _name.text = block.name;
-    _domains = [...block.domains];
-    _schedule = block.schedule;
-    _enabled = block.enabled;
-    _enableAt = block.enableAt;
+  /// Fills the fields from [block], or from the template (`null`).
+  void _resetFrom(Block? block) {
+    _name.text = block?.name ?? widget.template?.name ?? '';
+    _domains = [...?(block?.domains ?? widget.template?.domains)];
+    _schedule = block?.schedule ?? const AlwaysSchedule();
+    _enabled = block?.enabled ?? true;
+    _enableAt = block?.enableAt;
+    _domainInput.clear();
+  }
+
+  Future<void> _confirmLeave() async {
+    final ok = await confirm(
+      context,
+      title: 'Quitter sans enregistrer ?',
+      message: 'Vos modifications de ce bloc seront perdues.',
+      confirmLabel: 'Quitter',
+      destructive: true,
+    );
+    if (ok && mounted) Navigator.of(context).pop();
   }
 
   Future<void> _pickEnableAt() async {
     final now = _engineNow();
     if (now == null) return;
-    final start = (_enableAt ?? now.add(const Duration(hours: 1))).toLocal();
+    final chosen = _enableAt ?? now.add(const Duration(hours: 1));
+    final start = (chosen.isBefore(now) ? now : chosen).toLocal();
     final date = await showDatePicker(
       context: context,
       initialDate: start,
@@ -232,13 +288,13 @@ class _BlockEditorPageState extends ConsumerState<BlockEditorPage> {
   /// `null`, with a message, when the engine does not answer now: a lock
   /// dialog would only end in a failure (the last known status may be old).
   DateTime? _engineNow() {
-    final snapshot = ref.read(statusProvider);
-    if (snapshot.isReachable) {
-      return snapshot.engineNow(ref.read(monotonicClockProvider)());
-    }
+    if (ref.read(statusProvider).isReachable) return _readEngineNow();
     showInfo(context, 'Moteur injoignable : réessayez dans un instant.');
     return null;
   }
+
+  DateTime? _readEngineNow() =>
+      ref.read(statusProvider).engineNow(ref.read(monotonicClockProvider)());
 
   // The lock actions keep the fields: they never change the content, and
   // unsaved edits stay. The refreshed list brings the new lock.
@@ -250,7 +306,7 @@ class _BlockEditorPageState extends ConsumerState<BlockEditorPage> {
       context,
       blockName: block.name,
       schedule: block.schedule,
-      now: now,
+      now: () => mounted ? _readEngineNow() ?? now : now,
       hasTrustedTime: ref.read(statusProvider).status?.trustedTime != null,
       startLaterOnly: !block.enabled,
     );
@@ -261,7 +317,11 @@ class _BlockEditorPageState extends ConsumerState<BlockEditorPage> {
   Future<void> _extend(Block block, Lock lock) async {
     final until = lock.until;
     if (_engineNow() == null || until == null) return;
-    final request = await showExtendLockDialog(context, currentEnd: until);
+    final request = await showExtendLockDialog(
+      context,
+      currentEnd: until,
+      allowsExit: lock.exitPolicy.allowsExit,
+    );
     if (request == null) return;
     await _run((api) => api.extendLock(block.id, request));
   }
@@ -337,7 +397,7 @@ class _BlockEditorPageState extends ConsumerState<BlockEditorPage> {
         case ExitCountdownStarted(:final endsAt):
           showInfo(
             context,
-            'Compte à rebours démarré : fin à ${formatTime(endsAt)}.',
+            'Compte à rebours démarré : fin le ${formatDateTime(endsAt)}.',
           );
         case ExitLockLifted():
           showInfo(context, 'Verrou levé.');
@@ -360,20 +420,47 @@ class _BlockEditorPageState extends ConsumerState<BlockEditorPage> {
 
   @override
   Widget build(BuildContext context) {
-    final live = _live(ref.watch(blocksProvider).value);
+    final live = _saved;
     final saved = live?.block;
     final lock = saved?.lock;
     // In force: the hardening rules apply now (a lock during the time ranges
     // may be suspended). The engine says it; without its answer, any lock
     // counts (fail-closed).
     final locked = lock != null && (live?.lockInForce ?? true);
-    final dirty = saved == null || _isDirty(saved);
+    final edited = _hasEdits;
     final snapshot = ref.watch(statusProvider);
     final trustedNow = snapshot.status?.trustedTime == null
         ? null
         : snapshot.engineNow(ref.watch(monotonicClockProvider)());
     final problems = _problems(saved, trustedNow);
     final readOnly = ref.watch(engineReadOnlyProvider);
+    return PopScope(
+      canPop: !edited,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) unawaited(_confirmLeave());
+      },
+      child: _page(
+        context,
+        live: live,
+        locked: locked,
+        edited: edited,
+        problems: problems,
+        readOnly: readOnly,
+      ),
+    );
+  }
+
+  Widget _page(
+    BuildContext context, {
+    required BlockView? live,
+    required bool locked,
+    required bool edited,
+    required List<String> problems,
+    required bool readOnly,
+  }) {
+    final saved = live?.block;
+    final lock = saved?.lock;
+    final snapshot = ref.watch(statusProvider);
     return Scaffold(
       appBar: AppBar(
         title: Text(_creating ? 'Nouveau bloc' : 'Bloc « ${saved!.name} »'),
@@ -397,8 +484,11 @@ class _BlockEditorPageState extends ConsumerState<BlockEditorPage> {
         padding: const EdgeInsets.all(24),
         children: [
           if (readOnly)
-            const Notice(
-              'Mode dégradé : le moteur n’accepte aucune modification.',
+            Notice(
+              snapshot.status?.mode == EngineMode.degraded
+                  ? 'Mode dégradé : le moteur n’accepte aucune modification.'
+                  : 'Le moteur et l’application n’ont pas la même version : '
+                        'aucune modification possible avant la mise à jour.',
               kind: NoticeKind.warning,
             ),
           if (live != null) _ActivityLine(live),
@@ -431,9 +521,15 @@ class _BlockEditorPageState extends ConsumerState<BlockEditorPage> {
                       : (v) => setState(() => _enabled = v),
                 ),
               ),
-              if (lock != null && !locked && _enabled)
-                const Text(
-                  'Verrou suspendu : désactiver le bloc retire son verrou.',
+              if (lock != null && !locked)
+                Text(
+                  _enabled
+                      ? 'Verrou suspendu : désactiver le bloc retire son '
+                            'verrou.'
+                      : 'Enregistrer ce bloc désactivé retirera son verrou.',
+                  style: _enabled
+                      ? null
+                      : TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
               if (!_enabled)
                 _EnableAtRow(
@@ -456,6 +552,7 @@ class _BlockEditorPageState extends ConsumerState<BlockEditorPage> {
                   ),
                 ),
               DomainEditor(
+                input: _domainInput,
                 domains: _domains,
                 protectedDomains: locked ? saved!.domains : const {},
                 onChanged: (d) => setState(() => _domains = d),
@@ -497,25 +594,29 @@ class _BlockEditorPageState extends ConsumerState<BlockEditorPage> {
           ),
           for (final problem in problems)
             Notice(problem, kind: NoticeKind.error),
-          Row(
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
             children: [
               FilledButton.icon(
                 key: const ValueKey('block-save'),
                 icon: const Icon(Icons.save),
-                onPressed: dirty && problems.isEmpty && !_busy && !readOnly
+                onPressed:
+                    (_creating || edited) &&
+                        problems.isEmpty &&
+                        !_busy &&
+                        !readOnly
                     ? () => _save(saved)
                     : null,
                 label: Text(_creating ? 'Créer le bloc' : 'Enregistrer'),
               ),
-              if (!_creating && dirty) ...[
-                const SizedBox(width: 12),
+              if (!_creating && edited)
                 TextButton(
                   onPressed: _busy
                       ? null
-                      : () => setState(() => _resetFrom(saved!)),
+                      : () => setState(() => _resetFrom(saved)),
                   child: const Text('Annuler les modifications'),
                 ),
-              ],
             ],
           ),
           const SizedBox(height: 16),
@@ -523,7 +624,7 @@ class _BlockEditorPageState extends ConsumerState<BlockEditorPage> {
             _LockSection(
               block: saved,
               busy: _busy || readOnly,
-              dirty: dirty,
+              dirty: edited,
               onLock: () => _lock(saved),
               view: live!,
               onExtend: (lock) => _extend(saved, lock),
@@ -723,7 +824,7 @@ class _LockSection extends ConsumerWidget {
                 if (exitState case CountdownRunning(:final endsAt))
                   InfoRow(
                     'Sortie en cours',
-                    'compte à rebours jusqu’à ${formatTime(endsAt)}'
+                    'compte à rebours jusqu’au ${formatDateTime(endsAt)}'
                         '${remaining(endsAt, now)}. Le blocage continue '
                         'pendant ce temps.',
                   ),

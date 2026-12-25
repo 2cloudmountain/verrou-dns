@@ -2,9 +2,8 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:verroudns_core/verroudns_core.dart';
-import 'package:verroudns_daemon/src/dns/doh_endpoint.dart';
-import 'package:verroudns_daemon/src/engine/nextdns_gateway.dart';
-import 'package:verroudns_daemon/src/storage/bootstrap_store.dart';
+import 'package:verroudns_daemon/src/bypass/bypass_list_source.dart';
+import 'package:verroudns_daemon/src/bypass/bypass_list_store.dart';
 import 'package:verroudns_daemon/src/storage/client_token.dart';
 import 'package:verroudns_daemon/src/storage/state_store.dart';
 import 'package:verroudns_daemon/src/system/command_runner.dart';
@@ -21,7 +20,7 @@ final class MacInstallEnvironment {
     required this.sourceExecutable,
     required this.port53Occupant,
     required this.nextDnsLeftovers,
-    required this.resolveNextDns,
+    required this.downloadBypassList,
   });
 
   final bool Function() isRoot;
@@ -35,9 +34,8 @@ final class MacInstallEnvironment {
   /// NextDNS tools still installed or running (decision 010 §5).
   final Future<List<String>> Function() nextDnsLeftovers;
 
-  /// NextDNS addresses through the system DNS (decision 006 §8).
-  final Future<Map<String, List<String>>> Function(List<String> hosts)
-  resolveNextDns;
+  /// Downloads the anti-bypass list; throws when it cannot be used.
+  final Future<BypassList> Function() downloadBypassList;
 }
 
 /// `sudo verroudns-dev install` on macOS (decision 011 §6), run by the
@@ -69,7 +67,9 @@ final class MacInstaller {
   final Random _random;
 
   /// Checks every prerequisite; throws [InstallRefused] with all failures.
-  Future<void> checkPrerequisites() async {
+  /// Returns the anti-bypass list, downloaded last: without it, nothing is
+  /// installed (decision 024, D12).
+  Future<BypassList> checkPrerequisites() async {
     final reasons = <String>[];
     if (!environment.isRoot()) {
       reasons.add('Droits root nécessaires : lancer avec « sudo ».');
@@ -107,17 +107,35 @@ final class MacInstaller {
       reasons.add('Le port 53 est déjà pris sur la boucle locale : $occupant');
     }
     if (reasons.isNotEmpty) throw InstallRefused(reasons);
+    try {
+      return await environment.downloadBypassList();
+    } on Object catch (e) {
+      final reason = switch (e) {
+        BypassListDownloadException(:final message) ||
+        BypassListRefusedException(:final message) => message,
+        _ => '$e',
+      };
+      final refusal =
+          'Liste anti-contournement impossible à télécharger : $reason. '
+          'Vérifier la connexion à Internet, puis relancer.';
+      throw InstallRefused([refusal]);
+    }
   }
 
   /// Installs and starts both jobs. Throws [InstallRefused] before any
   /// change, or rethrows the failure of a step after undoing the others.
   Future<void> install() async {
-    await checkPrerequisites();
+    final bypassList = await checkPrerequisites();
     final undo = <(String, Future<void> Function())>[];
     final paths = layout.dataPaths;
     try {
       _step('1/5 Dossier de données ${layout.dataDir}');
-      undo.add(('dossier de données', () => _deleteDir(layout.dataDir)));
+      undo
+        ..add(('dossier de données', () => _deleteDir(layout.dataDir)))
+        ..add(('copie de l’état', () => _deleteDir(layout.stateCopyDir)));
+      // Left by an older installation: its locks are not those of this one.
+      // The engine writes the new copy when it starts.
+      await _deleteDir(layout.stateCopyDir);
       await paths.directory.create(recursive: true);
       // The first state, written here and not by the engine: a started
       // engine that finds none knows they were deleted (decision 015, F3).
@@ -132,18 +150,9 @@ final class MacInstaller {
         );
       }
 
-      _step('3/5 Adresses NextDNS par le DNS du système (décision 006 §8)');
-      final resolved = await environment.resolveNextDns([
-        DohEndpoint.nextDnsHost,
-        NextDnsApiGateway.apiHost,
-      ]);
-      await BootstrapStore(paths.bootstrap).save(resolved);
-      out.writeln(
-        resolved.isEmpty
-            ? '    ATTENTION : aucune adresse trouvée ; le moteur essaiera les '
-                  'adresses anycast intégrées.'
-            : '    $resolved',
-      );
+      _step('3/5 Liste anti-contournement (bypass-list.json)');
+      await BypassListStore(paths.bypassList).save(bypassList);
+      out.writeln('    ${bypassList.domains.length} domaines');
 
       _step('4/5 Binaire, copie de secours, jeton client et droits');
       undo
@@ -225,7 +234,8 @@ final class MacInstaller {
     }
     if (FileSystemEntity.typeSync(link.path, followLinks: false) !=
         FileSystemEntityType.notFound) {
-      await File(link.path).delete();
+      // A dangling link is not a file: `File.delete` would refuse it.
+      await _deleteFile(link.path);
     }
     await link.create(layout.installedExecutable);
     // The link's own mode counts on macOS: under this process's umask it

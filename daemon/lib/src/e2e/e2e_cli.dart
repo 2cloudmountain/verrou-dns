@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:verroudns_daemon/src/e2e/e2e_host.dart';
+import 'package:verroudns_daemon/src/e2e/local_filter_ops.dart';
+import 'package:verroudns_daemon/src/e2e/local_filter_scenario.dart';
 import 'package:verroudns_daemon/src/e2e/macos_bypass_scenario.dart';
 import 'package:verroudns_daemon/src/e2e/macos_e2e_host.dart';
 import 'package:verroudns_daemon/src/e2e/macos_outage_scenario.dart';
@@ -22,36 +24,37 @@ Utilisation (PowerShell administrateur, à la racine du dépôt) :
       Campagne de contournement Windows (docs/checklists/bypass.md, section 2).
   .\build\verroudns-e2e.exe options
       Options de verrou (décision 020) : créneaux, gel, démarrages programmés.
+  .\build\verroudns-e2e.exe filtrage
+      Filtrage local (décision 024). GitHub Actions seulement.
   .\build\verroudns-e2e.exe resume
       Reprend après le redémarrage.
   .\build\verroudns-e2e.exe rescue
       Remet la machine en état (en SYSTEM), comme après un échec.
 
-La variable NEXTDNS_API_KEY doit être définie : $env:NEXTDNS_API_KEY = '…'
 Rapport : build\e2e\<date-heure>\rapport.md (chemin du dernier dans
 build\e2e\DERNIER.txt).''';
 
 const String e2eUsageMac = '''
 Utilisation (Terminal, à la racine du dépôt) :
-  sudo --preserve-env=NEXTDNS_API_KEY ./build/verroudns-e2e run [--reboot]
+  sudo ./build/verroudns-e2e run [--reboot]
       Tout le scénario de la checklist macOS (décision 012). Avec --reboot,
       s'arrête avant la phase E et demande de redémarrer.
-  sudo --preserve-env=NEXTDNS_API_KEY ./build/verroudns-e2e bypass
+  sudo ./build/verroudns-e2e bypass
       Campagne de contournement macOS (docs/checklists/bypass.md, section 3).
-  sudo --preserve-env=NEXTDNS_API_KEY ./build/verroudns-e2e options
+  sudo ./build/verroudns-e2e options
       Options de verrou (décision 020) : créneaux, gel, démarrages programmés.
-  sudo --preserve-env=NEXTDNS_API_KEY ./build/verroudns-e2e coupure
-      NextDNS muet (panne du 2026-12-21, décision 023) : fuites, reprise.
-  sudo --preserve-env=NEXTDNS_API_KEY ./build/verroudns-e2e proprio
+  sudo ./build/verroudns-e2e filtrage
+      Filtrage local (décision 024). GitHub Actions seulement.
+  sudo ./build/verroudns-e2e coupure
+      Serveurs DNS muets (panne du 2026-12-21, décision 023) : fuites, reprise.
+  sudo ./build/verroudns-e2e proprio
       Essais guidés sur ton propre Mac : Surfshark, veille, Cold Turkey.
       Le script te dit quoi faire ; tout le reste est vérifié seul.
-  sudo --preserve-env=NEXTDNS_API_KEY ./build/verroudns-e2e resume
+  sudo ./build/verroudns-e2e resume
       Reprend après le redémarrage.
   sudo ./build/verroudns-e2e rescue
       Remet le Mac en état (par la minuterie launchd), comme après un échec.
 
-La variable NEXTDNS_API_KEY doit être définie (read -s NEXTDNS_API_KEY;
-export NEXTDNS_API_KEY) et passée à sudo par --preserve-env.
 Rapport : build/e2e/<date-heure>/rapport.md (chemin du dernier dans
 build/e2e/DERNIER.txt).''';
 
@@ -82,6 +85,7 @@ Future<int> runE2eCli(
     'run' => {'--reboot'},
     'bypass' ||
     'options' ||
+    'filtrage' ||
     'coupure' ||
     'proprio' ||
     'resume' ||
@@ -93,12 +97,23 @@ Future<int> runE2eCli(
   return (command: command!, options: options);
 }
 
+/// `filtrage` changes routes or the firewall, which the rescue does not put
+/// back: disposable machines only.
+bool _refusedHere(String command, StringSink out) {
+  if (command != 'filtrage' || Platform.environment['GITHUB_ACTIONS'] != null) {
+    return false;
+  }
+  out.writeln('« filtrage » : seulement sur une machine GitHub Actions.');
+  return true;
+}
+
 Future<int> _windows(List<String> args, StringSink out) async {
   final parsed = _parse(args, {'rescue-system'});
   if (parsed == null || const {'proprio', 'coupure'}.contains(parsed.command)) {
     out.writeln(e2eUsageWindows);
     return E2eExit.refused;
   }
+  if (_refusedHere(parsed.command, out)) return E2eExit.refused;
   final layout = WindowsLayout(
     programFiles: WindowsLayout.fromEnvironment().programFiles,
     programData: WindowsLayout.fromEnvironment().programData,
@@ -157,6 +172,10 @@ Future<int> _windows(List<String> args, StringSink out) async {
     phases: switch (parsed.command) {
       'bypass' => windowsBypassPhases(host, layout),
       'options' => windowsOptionsPhases(host, layout),
+      'filtrage' => LocalFilterScenario(
+        WindowsScenario(host, layout),
+        WindowsLocalFilterOps(host),
+      ).phases(),
       _ => windowsPhases(host, layout),
     },
     build: build,
@@ -172,6 +191,7 @@ Future<int> _mac(List<String> args, StringSink out) async {
     out.writeln(e2eUsageMac);
     return E2eExit.refused;
   }
+  if (_refusedHere(parsed.command, out)) return E2eExit.refused;
   final layout = MacLayout(dev: true);
   final self = File(Platform.resolvedExecutable);
 
@@ -196,7 +216,7 @@ Future<int> _mac(List<String> args, StringSink out) async {
       'À lancer depuis le binaire compilé (la minuterie de sécurité en a '
       'besoin) :\n'
       '  dart run tool/build.dart dev\n'
-      '  sudo --preserve-env=NEXTDNS_API_KEY ./build/verroudns-e2e run',
+      '  sudo ./build/verroudns-e2e run',
     );
     return E2eExit.refused;
   }
@@ -208,8 +228,7 @@ Future<int> _mac(List<String> args, StringSink out) async {
   if (!host.isAdmin) {
     out.writeln(
       'Droits root nécessaires :\n'
-      '  sudo --preserve-env=NEXTDNS_API_KEY ./build/verroudns-e2e '
-      '${args.join(' ')}',
+      '  sudo ./build/verroudns-e2e ${args.join(' ')}',
     );
     return E2eExit.refused;
   }
@@ -235,6 +254,10 @@ Future<int> _mac(List<String> args, StringSink out) async {
         'coupure' => macosOutagePhases(MacosBypassOps(host), layout),
         'proprio' => macosOwnerPhases(MacosBypassOps(host), layout),
         'options' => macOptionsPhases(host, layout),
+        'filtrage' => LocalFilterScenario(
+          MacScenario(host, layout),
+          MacLocalFilterOps(host),
+        ).phases(),
         _ => macPhases(host, layout),
       },
       build: build,

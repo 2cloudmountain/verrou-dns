@@ -167,6 +167,43 @@ void main() {
       );
     });
 
+    test('names without an answer do not hold the others', () async {
+      final silent = Completer<void>();
+      addTearDown(silent.complete);
+      final slow = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => slow.close(force: true));
+      slow.listen((request) async {
+        final query = await request.fold(
+          BytesBuilder(),
+          (all, part) => all..add(part),
+        );
+        final bytes = query.takeBytes();
+        if (DnsQuery.parse(bytes).question.name.startsWith('silent')) {
+          await silent.future;
+        }
+        request.response
+          ..headers.set('content-type', 'application/dns-message')
+          ..add(answerA(bytes, ['192.0.2.53']));
+        await request.response.close();
+      });
+      final upstream = DohUpstream(
+        DohEndpoint(
+          label: 'Test',
+          url: Uri.parse('http://doh.test.invalid:${slow.port}/dns-query'),
+          bootstrapIps: ['127.0.0.1'],
+        ),
+        timeout: const Duration(seconds: 3),
+      );
+      addTearDown(upstream.close);
+      for (var i = 0; i < 8; i++) {
+        upstream.exchange(buildQuery('silent$i.example', DnsType.a)).ignore();
+      }
+
+      await upstream
+          .exchange(buildQuery('example.org', DnsType.a))
+          .timeout(const Duration(seconds: 1));
+    });
+
     test('resets the HTTP client pool after a timeout so stale sockets are '
         'dropped', () async {
       final upstream = DohUpstream(

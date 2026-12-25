@@ -70,6 +70,44 @@ void main() {
     expect(upstream.received, isEmpty);
   });
 
+  test('answers again after the system closed its sockets', () async {
+    await server.loseSockets();
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+
+    expect(readAddresses(await udpExchange(buildQuery('example.com', 1))), [
+      [192, 0, 2, 1],
+    ]);
+    final tcp = await Socket.connect(InternetAddress.loopbackIPv4, server.port);
+    tcp.destroy();
+  });
+
+  test('a client that ends its side after a TCP query gets its answer, and '
+      'is then disconnected', () async {
+    upstream = FakeUpstream((q) async {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      return answerA(q, ['192.0.2.1']);
+    });
+    server.resolver.switchUpstream(upstream);
+    final query = buildQuery('example.com', DnsType.a);
+    final socket = await Socket.connect(
+      InternetAddress.loopbackIPv4,
+      server.port,
+    );
+    socket
+      ..add([query.length >> 8, query.length & 0xFF])
+      ..add(query);
+    await socket.close();
+
+    final received = await socket
+        .expand((bytes) => bytes)
+        .toList()
+        .timeout(const Duration(seconds: 5));
+
+    expect(readAddresses(Uint8List.fromList(received.sublist(2))), [
+      [192, 0, 2, 1],
+    ]);
+  });
+
   test('keeps running after garbage on UDP', () async {
     final socket = await RawDatagramSocket.bind(
       InternetAddress.loopbackIPv4,

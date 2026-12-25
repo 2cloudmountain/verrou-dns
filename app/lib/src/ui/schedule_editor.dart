@@ -4,7 +4,7 @@ import 'package:verroudns_core/verroudns_core.dart';
 
 /// "Always active", or time ranges day by day (several per day, across
 /// midnight allowed: 22:00–02:00).
-class ScheduleEditor extends StatelessWidget {
+class ScheduleEditor extends StatefulWidget {
   const ScheduleEditor({
     required this.schedule,
     required this.onChanged,
@@ -13,6 +13,23 @@ class ScheduleEditor extends StatelessWidget {
 
   final Schedule schedule;
   final void Function(Schedule schedule) onChanged;
+
+  @override
+  State<ScheduleEditor> createState() => _ScheduleEditorState();
+}
+
+class _ScheduleEditorState extends State<ScheduleEditor> {
+  /// The ranges before « Toujours bloqué », given back when returning.
+  WeeklySchedule? _ranges;
+
+  Schedule get schedule => widget.schedule;
+  void Function(Schedule schedule) get onChanged => widget.onChanged;
+
+  void _setAlways(bool always) {
+    if (!always) return onChanged(_ranges ?? WeeklySchedule(const {}));
+    if (schedule case final WeeklySchedule ranges) _ranges = ranges;
+    onChanged(const AlwaysSchedule());
+  }
 
   Map<Weekday, List<TimeRange>> get _days => switch (schedule) {
     WeeklySchedule(:final days) => {
@@ -61,9 +78,7 @@ class ScheduleEditor extends StatelessWidget {
             ),
           ],
           selected: {always},
-          onSelectionChanged: (s) => onChanged(
-            s.single ? const AlwaysSchedule() : WeeklySchedule(const {}),
-          ),
+          onSelectionChanged: (s) => _setAlways(s.single),
         ),
         const SizedBox(height: 8),
         Text(

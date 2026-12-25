@@ -20,10 +20,6 @@ final class DataPaths {
   /// Single backup written by M4, still read as a last resort.
   File get legacyStateBackup => _file('state.json.bak');
 
-  /// Last known NextDNS profile id, kept apart from the state for the
-  /// degraded mode (decision 009 §7).
-  File get profile => _file('profile.json');
-
   /// Start of the degraded mode (trusted time).
   File get degradedSince => _file('degraded-since.json');
 
@@ -58,13 +54,10 @@ final class DataPaths {
   /// Reference token of `pfctl -E`, released by `pfctl -X` (macOS).
   File get pfToken => _file('pf-token');
 
-  /// NextDNS API key encrypted with machine DPAPI (Windows service).
-  File get apiKeyDpapi => _file('api_key.dpapi');
+  /// Last accepted anti-bypass list (a cache, decision 024).
+  File get bypassList => _file('bypass-list.json');
 
-  /// Known IP addresses of NextDNS hosts (a cache).
-  File get bootstrap => _file('bootstrap.json');
-
-  /// Optional owner settings (reference points, fallback DoH).
+  /// Optional owner settings (DoH servers).
   File get config => _file('config.json');
 
   /// Bearer token of the local API, readable by the user's clients.
@@ -73,9 +66,6 @@ final class DataPaths {
   /// Token asked before uninstalling, readable by the administrators only
   /// (decision 015, F5).
   File get adminToken => _file(kAdminTokenFileName);
-
-  /// NextDNS API key (M4 user mode only, see `FileSecretStore`).
-  File get apiKey => _file('api_key');
 
   File _file(String name) =>
       File('${directory.path}${Platform.pathSeparator}$name');

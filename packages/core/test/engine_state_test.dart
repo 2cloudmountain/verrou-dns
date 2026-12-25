@@ -103,8 +103,16 @@ void main() {
     });
 
     test('stores the NextDNS profile id, optional for older files', () {
-      final withId = state.copyWith(nextDnsProfileId: 'abc123');
-      expect(EngineState.parse(withId.encode()).nextDnsProfileId, 'abc123');
+      final json = jsonDecode(state.encode()) as Map<String, Object?>;
+      json['nextDnsProfileId'] = 'abc123';
+      final withId = EngineState.parse(jsonEncode(json));
+      // Kept by every write until the update is confirmed (decision 024, D9).
+      final saved = withId.copyWith(blocks: withId.blocks).encode();
+      expect(EngineState.parse(saved).nextDnsProfileId, 'abc123');
+      expect(
+        withId.copyWith(clearNextDnsProfile: true).nextDnsProfileId,
+        isNull,
+      );
       expect(EngineState.parse(state.encode()).nextDnsProfileId, isNull);
       expect(
         EngineState.parse(

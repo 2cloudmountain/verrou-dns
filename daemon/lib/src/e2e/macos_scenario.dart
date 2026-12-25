@@ -55,9 +55,6 @@ final class MacScenario extends E2eScenario {
   String get guardian => layout.label(LaunchdJob.guardian);
   String get anchorKey => MacSnapshotKeys.anchor(layout);
 
-  @override
-  String get apiKeyFileName => 'api_key';
-
   /// The four sockets the engine must hold.
   static const port53Sockets = [
     'TCP 127.0.0.1:53',
@@ -85,9 +82,7 @@ final class MacScenario extends E2eScenario {
     ctx.check(
       host.isAdmin,
       'Droits root',
-      detail: host.isAdmin
-          ? null
-          : 'sudo --preserve-env=NEXTDNS_API_KEY ./build/verroudns-e2e run',
+      detail: host.isAdmin ? null : 'sudo ./build/verroudns-e2e run',
     );
     final version = await host.devBinaryVersion();
     ctx
@@ -97,14 +92,6 @@ final class MacScenario extends E2eScenario {
         detail:
             version ??
             'build/verroudns-dev introuvable : dart run tool/build.dart dev',
-      )
-      ..check(
-        (host.environment('NEXTDNS_API_KEY') ?? '').trim().isNotEmpty,
-        'Variable NEXTDNS_API_KEY définie',
-        detail: (host.environment('NEXTDNS_API_KEY') ?? '').trim().isNotEmpty
-            ? null
-            : 'sudo efface l’environnement : '
-                  'sudo --preserve-env=NEXTDNS_API_KEY …',
       )
       ..check(
         !host.killSwitchExists,
@@ -211,6 +198,7 @@ final class MacScenario extends E2eScenario {
       'status répond',
       detail: status.ok ? null : status.tail(),
     );
+    await expectBypassListReady(ctx, initial: status);
     final user = ops.invokingUser;
     if (user != null) {
       final asUser = ctx.keep(
@@ -252,16 +240,11 @@ final class MacScenario extends E2eScenario {
   Future<void> blocking(PhaseContext ctx) async {
     await super.blocking(ctx);
     // Through the system resolver, as `dscacheutil` would.
-    await ctx.host.flushDnsCache();
-    var last = const <String>[];
-    final blocked = await ctx.waitUntil(settleTime, () async {
-      last = await ctx.host.systemLookup(testDomain);
-      return last.every((a) => a == '0.0.0.0');
-    });
-    ctx.check(
-      blocked,
+    await expectSystemBlocked(
+      ctx,
+      testDomain,
       '$testDomain bloqué par le résolveur du système',
-      detail: last.isEmpty ? 'aucune adresse' : last.join(', '),
+      wait: settleTime,
     );
   }
 

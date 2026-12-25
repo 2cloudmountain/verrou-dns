@@ -1,13 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:verroudns_core/verroudns_core.dart';
 import 'package:verroudns_daemon/src/e2e/e2e_host.dart';
 import 'package:verroudns_daemon/src/e2e/real_probes.dart';
 import 'package:verroudns_daemon/src/e2e/rescue.dart';
 import 'package:verroudns_daemon/src/e2e/snapshot.dart';
-import 'package:verroudns_daemon/src/net/bootstrap_connector.dart';
-import 'package:verroudns_daemon/src/net/io_http_transport.dart';
 import 'package:verroudns_daemon/src/storage/client_token.dart';
 import 'package:verroudns_daemon/src/system/command_runner.dart';
 import 'package:verroudns_daemon/src/system/protected_domains.dart';
@@ -102,19 +99,10 @@ final class WindowsE2eHost
           .existsSync();
 
   @override
-  Future<CommandOutcome> verroudns(
-    List<String> arguments, {
-    bool withApiKey = false,
-  }) async {
+  Future<CommandOutcome> verroudns(List<String> arguments) async {
     final r = await Process.run(
       devBinary.path,
       arguments,
-      // The key reaches `setup` only; an empty value hides it from the rest.
-      environment: {
-        'NEXTDNS_API_KEY': withApiKey
-            ? Platform.environment['NEXTDNS_API_KEY'] ?? ''
-            : '',
-      },
       stdoutEncoding: _utf8,
       stderrEncoding: _utf8,
     );
@@ -162,6 +150,7 @@ final class WindowsE2eHost
         for (final path in [
           layout.installDir,
           layout.dataDir,
+          layout.stateCopyDir,
           _killSwitch.file.path,
         ])
           path:
@@ -631,53 +620,6 @@ final class WindowsE2eHost
     }
   }
 
-  @override
-  Future<List<String>> resolveWithSystemDns(String host) async {
-    try {
-      final addresses = await InternetAddress.lookup(host);
-      return [for (final a in addresses) a.address];
-    } on Object {
-      return const [];
-    }
-  }
-
-  @override
-  Future<({int statusCode, String body})> deleteNextDnsProfile({
-    required String profileId,
-    required String apiKey,
-    required List<String> apiAddresses,
-  }) async {
-    if (apiAddresses.isEmpty) {
-      return (statusCode: 0, body: 'aucune adresse pour api.nextdns.io');
-    }
-    final transport = IoHttpTransport(
-      connectionFactory: BootstrapConnector(addresses: apiAddresses).call,
-    );
-    try {
-      final reply = await transport.send(
-        HttpCall(
-          method: 'DELETE',
-          url: Uri.parse('https://api.nextdns.io/profiles/$profileId'),
-          headers: {
-            'X-Api-Key': apiKey,
-            'User-Agent': 'VerrouDNS/$kVerrouVersion',
-          },
-        ),
-      );
-      final body = apiKey.isEmpty
-          ? reply.body.trim()
-          : reply.body.trim().replaceAll(apiKey, '***');
-      return (statusCode: reply.statusCode, body: body);
-    } on TransportException catch (e) {
-      final message = apiKey.isEmpty
-          ? e.message
-          : e.message.replaceAll(apiKey, '***');
-      return (statusCode: 0, body: message);
-    } finally {
-      transport.close();
-    }
-  }
-
   // --- Kill switch
 
   @override
@@ -903,7 +845,11 @@ final class WindowsE2eHost
   @override
   Future<List<String>> removeFolders() async {
     final errors = <String>[];
-    for (final path in [layout.dataDir, layout.installDir]) {
+    for (final path in [
+      layout.dataDir,
+      layout.stateCopyDir,
+      layout.installDir,
+    ]) {
       final dir = Directory(path);
       if (!dir.existsSync()) continue;
       try {

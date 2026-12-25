@@ -13,7 +13,7 @@ import 'package:verroudns_daemon/src/net/bootstrap_connector.dart';
 ///
 /// Reports the `Date` header of every response to [onServerTime], a trusted
 /// time source (PLAN §3.5).
-final class DohUpstream implements DnsUpstream {
+final class DohUpstream implements ReconnectingUpstream {
   DohUpstream(
     this.endpoint, {
     this.timeout = const Duration(seconds: 5),
@@ -34,6 +34,10 @@ final class DohUpstream implements DnsUpstream {
   static const _mediaType = 'application/dns-message';
   static const _maxResponseLength = 65535;
   static const _idleTimeout = Duration(seconds: 30);
+
+  /// HTTP/1.1 carries one query per connection. The next ones wait inside
+  /// their own timeout, so a few names slow to resolve must not hold them all.
+  static const _maxConnections = 32;
   static DateTime _systemNow() => const RealSystemClock().now();
 
   final DohEndpoint endpoint;
@@ -63,7 +67,7 @@ final class DohUpstream implements DnsUpstream {
     ..findProxy = ((_) => 'DIRECT')
     ..connectionTimeout = timeout
     ..idleTimeout = _idleTimeout
-    ..maxConnectionsPerHost = 8
+    ..maxConnectionsPerHost = _maxConnections
     ..connectionFactory = connector.call;
 
   @override
@@ -128,8 +132,7 @@ final class DohUpstream implements DnsUpstream {
     }
   }
 
-  /// The next queries use new connections (network change, wake). Calls in
-  /// flight are left alone.
+  @override
   void resetConnections() => _resetClientIfSame(_client);
 
   /// Stops using the pooled sockets of [failed], for instance after a
@@ -231,8 +234,8 @@ final class _TransportFailure implements Exception {
   final UpstreamException upstream;
 }
 
-/// Resolves [host] (A and AAAA) through [upstream] itself, to refresh the
-/// bootstrap addresses without the system DNS (decision 004). Returns an
+/// Resolves [host] (A and AAAA) through [upstream] itself, without the
+/// system DNS (decision 004). Returns an
 /// empty list when nothing could be resolved.
 Future<List<InternetAddress>> resolveHostViaUpstream(
   DnsUpstream upstream,

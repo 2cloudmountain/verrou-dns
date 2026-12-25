@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -25,8 +26,12 @@ final class FakeInstaller implements ReleaseInstaller {
   @override
   String get executableName => 'verroudns.exe';
 
+  /// Holds [putInPlace] until it completes.
+  Future<void>? gate;
+
   @override
   Future<void> putInPlace(File source, void Function(String) log) async {
+    await gate;
     if (failNextPut) {
       failNextPut = false;
       throw StateError('simulated install failure');
@@ -628,6 +633,44 @@ void main() {
       },
     );
 
+    test('an installation cut before the installed binary is undone', () async {
+      // The spare copy is the new version already, the installed one is not.
+      writePending(to: ReleaseVersion.parse('0.0.2', 1));
+      File('${paths.previous.path}/verroudns.exe')
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('old-binary');
+      installer.spareExecutable.writeAsStringSync('new-binary');
+
+      await manager().confirmStartup(degraded: false);
+
+      expect(installer.spareExecutable.readAsStringSync(), 'old-binary');
+      expect(paths.pending.existsSync(), isFalse);
+    });
+
+    test('a version installed by hand since is not replaced', () async {
+      writePending(to: ReleaseVersion.parse('0.0.2', 1));
+      File('${paths.previous.path}/verroudns.exe')
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('old-binary');
+      installer.spareExecutable.writeAsStringSync('by-hand');
+
+      await manager(current: ReleaseVersion.parse('0.0.3', 1))
+          .confirmStartup(degraded: false);
+
+      expect(installer.putCalls, isEmpty);
+    });
+
+    test('an update taken back during the start is not confirmed', () async {
+      final target = ReleaseVersion.parse('0.0.2', 1);
+      writePending(to: target);
+      final m = manager(current: target);
+      paths.pending.deleteSync(); // By the guardian.
+
+      expect(m.rolledBack, isTrue);
+      expect(await m.confirmStartup(degraded: false), contains('gardien'));
+      expect(paths.highest.existsSync(), isFalse);
+    });
+
     test('keeps pending and does not restart guardian when degraded', () async {
       final target = ReleaseVersion.parse('0.0.2', 1);
       writePending(to: target);
@@ -675,6 +718,46 @@ void main() {
         expect(paths.log.readAsStringSync(), contains('non validée'));
       },
     );
+
+    test('a rollback keeps the lock set since the update', () async {
+      final watch = UpdateWatch(
+        paths: paths,
+        installer: installer,
+        wallClock: () => wallNow,
+        window: Duration.zero,
+      );
+      Block block(DateTime? until) => Block(
+        id: 'a',
+        name: 'A',
+        domains: const ['a.example'],
+        enabled: true,
+        schedule: const AlwaysSchedule(),
+        lock: until == null
+            ? null
+            : Lock(
+                until: until,
+                exitPolicy: ExitPolicy.none(),
+                timeZone: frozenUtc,
+              ),
+      );
+      writePending(to: ReleaseVersion.parse('0.0.2', 1));
+      File('${paths.previous.path}/verroudns.exe')
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('old-binary');
+      paths.stateBefore.writeAsStringSync(
+        EngineState(blocks: [block(null)]).encode(),
+      );
+      final until = wallNow.add(const Duration(days: 30));
+      data.state.writeAsStringSync(
+        EngineState(blocks: [block(until)]).encode(),
+      );
+
+      await watch.rollBack(ignoreLog);
+
+      final state = EngineState.parse(data.state.readAsStringSync());
+      expect(state.blockById('a')!.lock!.until, until);
+      expect(paths.stateBefore.existsSync(), isFalse);
+    });
 
     test('does nothing on two checks within a one-hour window', () async {
       writePending(to: ReleaseVersion.parse('0.0.2', 1));
@@ -729,10 +812,35 @@ void main() {
       expect(paths.pending.existsSync(), isFalse);
 
       expect(await h.engine.confirmUpdateStartup(), isNull);
-      await Future<void>.delayed(const Duration(milliseconds: 500));
+      // The engine stops once the binaries are replaced.
+      await h.engine.done.timeout(const Duration(seconds: 20));
       expect(installer.putCalls, ['new-binary']);
       expect(h.engine.restartRequested, isTrue);
       expect(paths.pending.existsSync(), isTrue);
+    });
+
+    test('no uninstallation while the binaries are being replaced', () async {
+      final h = await EngineHarness.create(
+        updates: manager(),
+        uninstaller: (_) async {},
+      );
+      addTearDown(h.dispose);
+      await h.engine.confirmUpdateStartup();
+      final gate = Completer<void>();
+      installer.gate = gate.future;
+      final release = await makeRelease();
+      await h.engine.requestUpdate(UpdateRequest(source: release.path));
+      for (var i = 0; i < 200 && !h.engine.updates!.isApplying; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+
+      await expectViolation(
+        h.engine.uninstall(const UninstallRequest()),
+        ErrorCodes.updateInProgress,
+      );
+      gate.complete();
+      await h.engine.done.timeout(const Duration(seconds: 20));
+      expect(h.engine.restartRequested, isTrue);
     });
   });
 }

@@ -5,7 +5,7 @@
 // binary (`dart run tool/build.dart dev`):
 //
 //   .\build\verroudns-e2e.exe run [--reboot] | bypass | resume | rescue
-//   sudo --preserve-env=NEXTDNS_API_KEY ./build/verroudns-e2e run …
+//   sudo ./build/verroudns-e2e run …
 import 'dart:io';
 
 import 'package:verroudns_daemon/src/e2e/e2e_cli.dart';

@@ -1,5 +1,5 @@
 name: verroudns_core
-description: Pure Dart domain, rules, NextDNS client and local API contract for VerrouDNS.
+description: Pure Dart domain, rules and local API contract for VerrouDNS.
 version: 0.0.1
 publish_to: none
 

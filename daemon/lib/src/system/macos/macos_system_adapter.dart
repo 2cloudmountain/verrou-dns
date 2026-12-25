@@ -46,9 +46,10 @@ final class MacSystemAdapter implements SystemAdapter {
   /// (decision 015, F10).
   final Directory resolverDirectory;
 
-  /// Suffix of an `/etc/resolver` file put aside. The resolver then reads
-  /// it for a domain that does not exist.
-  static const offSuffix = '.verroudns-off';
+  /// Where the `/etc/resolver` files aimed at a locked domain are moved: in
+  /// the data folder, so `uninstall` archives them.
+  Directory get resolverAside =>
+      Directory('${dnsBackup.parent.path}/resolver-off');
 
   @override
   Set<String> protectedDomains = const {};
@@ -130,7 +131,7 @@ final class MacSystemAdapter implements SystemAdapter {
     if (dnsBackup.existsSync()) return readBackup();
     final services = <String, List<String>>{};
     for (final service in await network.services()) {
-      services[service] = await network.dnsServers(service);
+      services[service] = _withoutOurDns(await network.dnsServers(service));
     }
     final value = MacBackup(
       services: services,
@@ -161,18 +162,24 @@ final class MacSystemAdapter implements SystemAdapter {
   // --- Network services -----------------------------------------------------
 
   Future<void> _enforceServices(List<String> applied) async {
+    final problems = <String>[];
     for (final service in await network.services()) {
-      final current = await network.dnsServers(service);
-      if (_sameList(current, kLoopbackDns)) continue;
-      await network.setDnsServers(service, kLoopbackDns);
-      applied.add('DNS de « $service » → 127.0.0.1, ::1');
+      try {
+        final current = await network.dnsServers(service);
+        if (_sameList(current, kLoopbackDns)) continue;
+        await network.setDnsServers(service, kLoopbackDns);
+        applied.add('DNS de « $service » → 127.0.0.1, ::1');
+      } on Object catch (e) {
+        problems.add('« $service » : $e');
+      }
     }
+    if (problems.isNotEmpty) throw MacToolException(problems.join(' ; '));
   }
 
   Future<void> _restoreServices(MacBackup saved) async {
     final problems = <String>[];
     for (final service in await network.services()) {
-      final original = saved.services[service] ?? const <String>[];
+      final original = _withoutOurDns(saved.services[service]);
       try {
         await network.setDnsServers(service, original);
         log?.call(
@@ -186,6 +193,14 @@ final class MacSystemAdapter implements SystemAdapter {
     if (problems.isNotEmpty) throw MacToolException(problems.join(' ; '));
   }
 
+  /// The DNS to put back. Loopback alone is what VerrouDNS sets: found in a
+  /// backup, it was left by an interrupted removal, and putting it back
+  /// would cut the Internet.
+  static List<String> _withoutOurDns(List<String>? servers) =>
+      servers == null || servers.every(kLoopbackDns.contains)
+      ? const []
+      : servers;
+
   // --- Dynamic store (VPN) --------------------------------------------------
 
   Future<void> _enforceStore(List<String> applied) async {
@@ -193,21 +208,27 @@ final class MacSystemAdapter implements SystemAdapter {
     final saved = _readStoreBackup();
     final kept = {for (final key in keys) key: ?saved[key]};
     var changed = kept.length != saved.length;
+    final problems = <String>[];
     for (final key in keys) {
-      final addresses = await store.serverAddresses(key);
-      if (addresses == null || addresses.isEmpty) continue;
-      if (addresses.every(kLoopbackDns.contains)) continue;
-      kept[key] = addresses;
-      changed = true;
-      // Saved before the rewrite: an interrupted rewrite still restores.
-      await _writeJson(scutilBackup, kept);
-      await store.setServerAddresses(key, const ['127.0.0.1']);
-      applied.add(
-        'DNS publié ${_shortKey(key)} (${addresses.join(', ')}) → '
-        '127.0.0.1',
-      );
+      try {
+        final addresses = await store.serverAddresses(key);
+        if (addresses == null || addresses.isEmpty) continue;
+        if (addresses.every(kLoopbackDns.contains)) continue;
+        kept[key] = addresses;
+        changed = true;
+        // Saved before the rewrite: an interrupted rewrite still restores.
+        await _writeJson(scutilBackup, kept);
+        await store.setServerAddresses(key, const ['127.0.0.1']);
+        applied.add(
+          'DNS publié ${_shortKey(key)} (${addresses.join(', ')}) → '
+          '127.0.0.1',
+        );
+      } on Object catch (e) {
+        problems.add('${_shortKey(key)} : $e');
+      }
     }
     if (changed) await _writeJson(scutilBackup, kept);
+    if (problems.isNotEmpty) throw MacToolException(problems.join(' ; '));
   }
 
   Future<void> _restoreStore() async {
@@ -350,9 +371,10 @@ final class MacSystemAdapter implements SystemAdapter {
 
   // --- Overrides of a locked domain (decision 015, F10, F12) ---------------
 
-  /// Puts aside (`<name>.verroudns-off`) every `/etc/resolver` file whose
-  /// domain (its name, or its `domain` line, which overrides the name)
-  /// targets a locked domain. Every other file stays.
+  /// Moves to [resolverAside] every `/etc/resolver` file whose domain (its
+  /// name, or its `domain` line, which overrides the name) targets a locked
+  /// domain. Every other file stays. Renaming it in the same folder would
+  /// not do: its `domain` line would still apply.
   Future<void> _enforceResolverFiles(
     Set<String> domains,
     List<String> applied,
@@ -361,32 +383,31 @@ final class MacSystemAdapter implements SystemAdapter {
     for (final entry in resolverDirectory.listSync(followLinks: false)) {
       if (entry is Directory) continue;
       final name = entry.uri.pathSegments.last;
-      if (name.contains(offSuffix) || name.startsWith('.')) continue;
       final zones = [name, ?_domainLine(entry)];
-      final hit = zones.where((z) => targetsProtected(z, domains)).toList();
-      if (hit.isEmpty) continue;
-      var target = File('${entry.path}$offSuffix');
+      if (!zones.any((z) => targetsProtected(z, domains))) continue;
+      await resolverAside.create(recursive: true);
+      var target = '${resolverAside.path}/$name';
       for (
         var n = 2;
-        target.existsSync() || Link(target.path).existsSync();
+        FileSystemEntity.typeSync(target, followLinks: false) !=
+            FileSystemEntityType.notFound;
         n++
       ) {
-        target = File('${entry.path}$offSuffix-$n');
+        target = '${resolverAside.path}/$name-$n';
       }
-      await entry.rename(target.path);
+      await entry.rename(target);
       applied.add(
-        '/etc/resolver : « $name » (${hit.toSet().join(', ')}) mis de côté '
-        'sous « ${target.uri.pathSegments.last} » (domaine verrouillé)',
+        '/etc/resolver : un fichier visant un domaine verrouillé mis de côté '
+        'dans « ${resolverAside.path} »',
       );
     }
   }
 
   /// The `domain` line of a resolver file, `null` when it has none or it
-  /// cannot be read (a link is judged by its name only).
+  /// cannot be read. A link is followed, as the system does.
   static String? _domainLine(FileSystemEntity entry) {
-    if (entry is! File) return null;
     try {
-      for (final line in entry.readAsLinesSync()) {
+      for (final line in File(entry.path).readAsLinesSync()) {
         final match = RegExp(r'^\s*domain\s+(\S+)').firstMatch(line);
         if (match != null) return match[1];
       }

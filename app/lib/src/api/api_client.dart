@@ -6,11 +6,10 @@ import 'package:verroudns_app/src/api/credentials.dart';
 import 'package:verroudns_core/verroudns_core.dart';
 
 /// The local API of the engine (PLAN §6), as the app sees it. The app never
-/// touches the system, the state files or NextDNS: everything goes through
-/// here. Every failure is an [ApiException] (status 0: engine unreachable).
+/// touches the system or the state files: everything goes through here.
+/// Every failure is an [ApiException] (status 0: engine unreachable).
 abstract interface class VerrouApi {
   Future<EngineStatus> status();
-  Future<EngineStatus> setup(String apiKey);
   Future<List<BlockTemplate>> templates();
   Future<List<BlockView>> blocks();
   Future<BlockView> createBlock(CreateBlockRequest request);
@@ -30,8 +29,14 @@ abstract interface class VerrouApi {
   /// Cancels the running exit countdown.
   Future<void> cancelExit(String id);
 
-  /// Starts the 500-character challenge of the fallback mode.
-  Future<ExitStarted> startFallback();
+  /// The « Mon VPN » setting.
+  Future<VpnView> vpn();
+
+  /// Allows another VPN: at once, or after a delay while a block is locked.
+  Future<VpnView> setVpn(SetVpnRequest request);
+
+  /// Drops the waiting change of VPN.
+  Future<VpnView> cancelVpnChange();
 
   void close();
 }
@@ -50,75 +55,82 @@ final class HttpVerrouApi implements VerrouApi {
   final HttpClient _http;
 
   @override
-  Future<EngineStatus> status() async =>
-      EngineStatus.fromJson(await _json('GET', 'status'));
+  Future<EngineStatus> status() =>
+      _json(EngineStatus.fromJson, 'GET', 'status');
 
   @override
-  Future<EngineStatus> setup(String apiKey) async => EngineStatus.fromJson(
-    await _json('POST', 'setup', SetupRequest(apiKey).toJson()),
-  );
+  Future<List<BlockTemplate>> templates() =>
+      _json(templateListFromJson, 'GET', 'templates');
 
   @override
-  Future<List<BlockTemplate>> templates() async =>
-      templateListFromJson(await _json('GET', 'templates'));
+  Future<List<BlockView>> blocks() => _json(blockListFromJson, 'GET', 'blocks');
 
   @override
-  Future<List<BlockView>> blocks() async =>
-      blockListFromJson(await _json('GET', 'blocks'));
+  Future<BlockView> createBlock(CreateBlockRequest request) =>
+      _json(BlockView.fromJson, 'POST', 'blocks', request.toJson());
 
   @override
-  Future<BlockView> createBlock(CreateBlockRequest request) async =>
-      BlockView.fromJson(await _json('POST', 'blocks', request.toJson()));
-
-  @override
-  Future<BlockView> updateBlock(String id, UpdateBlockRequest request) async =>
-      BlockView.fromJson(
-        await _json('PATCH', 'blocks/${_id(id)}', request.toJson()),
-      );
+  Future<BlockView> updateBlock(String id, UpdateBlockRequest request) =>
+      _json(BlockView.fromJson, 'PATCH', 'blocks/${_id(id)}', request.toJson());
 
   @override
   Future<void> deleteBlock(String id) => _send('DELETE', 'blocks/${_id(id)}');
 
   @override
-  Future<BlockView> lock(String id, LockRequest request) async =>
-      BlockView.fromJson(
-        await _json('POST', 'blocks/${_id(id)}/lock', request.toJson()),
-      );
+  Future<BlockView> lock(String id, LockRequest request) => _json(
+    BlockView.fromJson,
+    'POST',
+    'blocks/${_id(id)}/lock',
+    request.toJson(),
+  );
 
   @override
-  Future<BlockView> extendLock(String id, ExtendLockRequest request) async =>
-      BlockView.fromJson(
-        await _json('PATCH', 'blocks/${_id(id)}/lock', request.toJson()),
-      );
+  Future<BlockView> extendLock(String id, ExtendLockRequest request) => _json(
+    BlockView.fromJson,
+    'PATCH',
+    'blocks/${_id(id)}/lock',
+    request.toJson(),
+  );
 
   @override
   Future<void> removeLock(String id) =>
       _send('DELETE', 'blocks/${_id(id)}/lock');
 
   @override
-  Future<ExitStarted> startExit(String id, {String? password}) async =>
-      ExitStarted.fromJson(
-        await _json(
-          'POST',
-          'blocks/${_id(id)}/exit',
-          password == null ? null : ExitRequest(password: password).toJson(),
-        ),
-      );
+  Future<ExitStarted> startExit(String id, {String? password}) => _json(
+    ExitStarted.fromJson,
+    'POST',
+    'blocks/${_id(id)}/exit',
+    password == null ? null : ExitRequest(password: password).toJson(),
+  );
 
   @override
   Future<void> cancelExit(String id) =>
       _send('DELETE', 'blocks/${_id(id)}/exit');
 
   @override
-  Future<ExitStarted> startFallback() async =>
-      ExitStarted.fromJson(await _json('POST', 'fallback'));
+  Future<VpnView> vpn() => _json(VpnView.fromJson, 'GET', 'vpn');
+
+  @override
+  Future<VpnView> setVpn(SetVpnRequest request) =>
+      _json(VpnView.fromJson, 'PUT', 'vpn', request.toJson());
+
+  @override
+  Future<VpnView> cancelVpnChange() => _json(VpnView.fromJson, 'DELETE', 'vpn');
 
   @override
   void close() => _http.close(force: true);
 
   static String _id(String id) => Uri.encodeComponent(id);
 
-  Future<JsonMap> _json(String method, String path, [JsonMap? body]) async {
+  /// The reply read by [parse]. An unexpected shape (another version of the
+  /// engine, another program on the port) is a failure like the others.
+  Future<T> _json<T>(
+    T Function(JsonMap json) parse,
+    String method,
+    String path, [
+    JsonMap? body,
+  ]) async {
     final json = await _send(method, path, body);
     if (json == null) {
       throw ApiException(
@@ -126,7 +138,11 @@ final class HttpVerrouApi implements VerrouApi {
         ApiError(ErrorCodes.internalError, 'Réponse vide du moteur.'),
       );
     }
-    return json;
+    try {
+      return parse(json);
+    } on Exception {
+      throw _unreadable(0);
+    }
   }
 
   Future<JsonMap?> _send(String method, String path, [JsonMap? body]) async {
@@ -166,17 +182,22 @@ final class HttpVerrouApi implements VerrouApi {
     try {
       json = text.isEmpty ? null : asJsonMap(jsonDecode(text), 'reply');
     } on FormatException {
-      throw ApiException(
-        status,
-        ApiError(ErrorCodes.internalError, 'Réponse illisible du moteur.'),
-      );
+      throw _unreadable(status);
     }
     if (status >= 200 && status < 300) return json;
-    throw ApiException(
-      status,
-      json != null && json['error'] != null
+    final ApiError error;
+    try {
+      error = json != null && json['error'] != null
           ? ApiError.fromJson(json)
-          : ApiError(ErrorCodes.internalError, 'Réponse HTTP $status.'),
-    );
+          : ApiError(ErrorCodes.internalError, 'Réponse HTTP $status.');
+    } on Exception {
+      throw _unreadable(status);
+    }
+    throw ApiException(status, error);
   }
+
+  static ApiException _unreadable(int status) => ApiException(
+    status,
+    ApiError(ErrorCodes.internalError, 'Réponse illisible du moteur.'),
+  );
 }
