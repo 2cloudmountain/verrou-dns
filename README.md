@@ -11,7 +11,7 @@ A system engine runs a local DNS server that filters every query, and enforces t
 ## Features
 
 - **Blocks and schedules:** Group domains into named blocks that are always active or active on weekly time ranges (for example, `mon-fri=09:00-18:00` or overnight ranges like `sat,sun=22:00-02:00`). Up to 5,000 distinct domains across all blocks.
-- **Built-in templates:** Ready-to-use domain lists in `assets/templates/` for YouTube (`youtube`), Reddit (`reddit`), X (`x`), Instagram (`instagram`), and TikTok (`tiktok`).
+- **Built-in templates:** Ready-to-use domain lists in `assets/templates/` for YouTube (`youtube`), Reddit (`reddit`), X (`x`), Instagram (`instagram`), and TikTok (`tiktok`), plus seven categories: social networks (`social`), video (`video`), games (`games`), news (`news`), shopping (`shopping`), gambling (`gambling`), and dating (`dating`). A category lists the best-known sites, not all of them. A template is copied when the block is created: later changes to it do not update existing blocks.
 - **Two lock modes:**
   - **Until a date** (*"Jusqu’à une date"*, CLI `--for` / `--until`): the block stays locked continuously until its end date, even outside its active time ranges.
   - **During time slots** (*"Pendant les créneaux"*, CLI `--during-slots`): the lock is only in force while the block is active and during an optional freeze window before each slot. Outside those windows, the lock is suspended so you can edit the block or remove the lock. This mode requires a schedule that leaves some suspended time.

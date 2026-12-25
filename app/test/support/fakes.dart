@@ -149,6 +149,12 @@ final class FakeApi implements VerrouApi {
       domains: const ['reddit.com', 'redd.it'],
       description: 'Reddit et ses images',
     ),
+    BlockTemplate(
+      id: 'news',
+      name: 'Actualités',
+      domains: const ['lemonde.fr'],
+      kind: TemplateKind.category,
+    ),
   ];
   ExitStarted exitAnswer = ExitChallengeStarted(challengeImage());
   ApiException? nextError;

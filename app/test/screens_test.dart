@@ -130,6 +130,24 @@ void main() {
       expect(find.text('YouTube'), findsOneWidget);
     });
 
+    testWidgets('categories and services are two groups', (tester) async {
+      await pumpApp(tester, api: api, events: events);
+      await goTo(tester, 'Blocs');
+      await tester.tap(find.text('Nouveau bloc'));
+      await tester.pumpAndSettle();
+
+      final tops = [
+        for (final text in [
+          'Catégories',
+          'Actualités',
+          'Sites et applications',
+          'Reddit',
+        ])
+          tester.getTopLeft(find.text(text)).dy,
+      ];
+      expect(tops, [...tops]..sort());
+    });
+
     testWidgets('a new block from a template is filled, then created', (
       tester,
     ) async {

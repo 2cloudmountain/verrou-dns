@@ -5,7 +5,11 @@ import 'package:verroudns_daemon/src/assets/embedded_assets.g.dart';
 AntiBypassList builtInAntiBypassList() =>
     AntiBypassList.parse(embeddedAntiBypass);
 
-/// The block templates built into the binary (PLAN §3.2), sorted by id.
+/// The block templates built into the binary (PLAN §3.2): the
+/// categories, then the services, each sorted by name.
 List<BlockTemplate> builtInTemplates() =>
     [for (final source in embeddedTemplates.values) BlockTemplate.parse(source)]
-      ..sort((a, b) => a.id.compareTo(b.id));
+      ..sort((a, b) {
+        final byKind = a.kind.index.compareTo(b.kind.index);
+        return byKind != 0 ? byKind : a.name.compareTo(b.name);
+      });

@@ -6,6 +6,20 @@ import 'package:verroudns_core/src/model/block.dart';
 import 'package:verroudns_core/src/model/domain.dart';
 import 'package:verroudns_core/src/schedule/schedule.dart';
 
+/// What a template covers. The UI shows one group per kind.
+enum TemplateKind {
+  /// Many sites on one theme: the best known ones, never all of them.
+  category,
+
+  /// One site or application.
+  service;
+
+  /// A missing or unknown kind reads as [service]: an old app must read a
+  /// recent engine, and the other way round.
+  static TemplateKind fromJson(String? name) =>
+      name == category.name ? category : service;
+}
+
 /// A ready-made list of domains (`assets/templates/*.json`).
 final class BlockTemplate {
   BlockTemplate({
@@ -13,6 +27,7 @@ final class BlockTemplate {
     required this.name,
     required Iterable<String> domains,
     this.description = '',
+    this.kind = TemplateKind.service,
   }) : domains = Set.unmodifiable(
          SplayTreeSet<String>.of(domains.map(Domains.normalize)),
        ) {
@@ -28,6 +43,7 @@ final class BlockTemplate {
       name: readField<String>(json, 'name'),
       domains: readList<String>(json, 'domains'),
       description: readField<String?>(json, 'description') ?? '',
+      kind: TemplateKind.fromJson(readField<String?>(json, 'kind')),
     );
   }
 
@@ -43,6 +59,8 @@ final class BlockTemplate {
 
   /// Short French description shown in the UI.
   final String description;
+
+  final TemplateKind kind;
 
   /// A new block with this template's name and domains.
   Block toBlock({
@@ -60,6 +78,7 @@ final class BlockTemplate {
   JsonMap toJson() => {
     'schemaVersion': schemaVersion,
     'id': id,
+    'kind': kind.name,
     'name': name,
     'description': description,
     'domains': domains.toList(),
