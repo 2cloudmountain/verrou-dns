@@ -6,6 +6,7 @@ import 'challenge_targets.dart';
 import 'dns_targets.dart';
 import 'engine_model_targets.dart';
 import 'fuzz_harness.dart';
+import 'import_targets.dart';
 import 'json_targets.dart';
 
 final allFuzzTargets = <FuzzTarget>[
@@ -14,4 +15,5 @@ final allFuzzTargets = <FuzzTarget>[
   ...engineModelTargets,
   ...challengeTargets,
   ...jsonTargets,
+  ...importTargets,
 ];

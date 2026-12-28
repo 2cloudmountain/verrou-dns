@@ -521,7 +521,7 @@ final class _Model {
   }
 
   Future<void> step() async {
-    final op = r.nextInt(32);
+    final op = r.nextInt(33);
     final id = op <= 1 ? r.pick(ids) : _pickId(locked: op >= 10 && op <= 17);
     switch (op) {
       case 0 || 1:
@@ -629,11 +629,51 @@ final class _Model {
         await _cancelVpn();
       case 31:
         await _removeLock(id);
+      case 32:
+        await _import();
       default:
         final ms = r.range(0, 2000);
         advance(Duration(milliseconds: ms));
         hadUnsavedAdvance = true;
         log.add('advance $ms ms');
+    }
+  }
+
+  /// Imports a random file, or an export of the current blocks: whatever it
+  /// holds, the existing blocks stay the same, locks included, and the new
+  /// ones have no lock.
+  Future<void> _import() async {
+    final before = engine.state.blocks;
+    if (before.length > 12) return; // Keeps the sequences fast.
+    final bundle = r.chance(0.2)
+        ? engine.exportBlocks()
+        : BlockExportBundle([
+            for (var i = 0, n = r.range(1, 3); i < n; i++)
+              ExportedBlock(
+                name: r.chance(0.7) && before.isNotEmpty
+                    ? r.pick(before).name
+                    : 'Import ${r.nextInt(5)}',
+                domains: [
+                  for (var j = 0, n = r.range(0, 3); j < n; j++) r.domain(),
+                ].where(_isValidDomain),
+                schedule: randomSchedule(r),
+                enabled: r.chance(0.8),
+              ),
+          ]);
+    final result = await attempt(
+      'import ${bundle.blocks.length}',
+      () => engine.importBlocks(BlockImportRequest(bundle)),
+    );
+    if (result == null) return;
+    hadUnsavedAdvance = false;
+    final after = engine.state.blocks;
+    if (after.length != before.length + result.addedCount) {
+      fuzzFail('an import changed the number of blocks');
+    }
+    for (final (i, block) in after.indexed) {
+      if (i < before.length ? block != before[i] : block.isLocked) {
+        fuzzFail('an import changed ${block.id}, or added it locked');
+      }
     }
   }
 
@@ -1228,7 +1268,7 @@ Future<void> _engineDegraded(Random r) async {
     }
     for (var i = 0, n = r.range(5, 30); i < n; i++) {
       final id = r.pick(_Model.ids);
-      final Future<Object?> Function() action = switch (r.nextInt(8)) {
+      final Future<Object?> Function() action = switch (r.nextInt(10)) {
         0 => () => h.engine.createBlock(
           CreateBlockRequest(id: id, name: 'X', domains: const ['x.com']),
         ),
@@ -1246,6 +1286,10 @@ Future<void> _engineDegraded(Random r) async {
           SetVpnRequest(r.pick(_VpnModel.allValidList)),
         ),
         6 => () => h.engine.cancelVpnChange(),
+        7 => () => h.engine.importBlocks(
+          BlockImportRequest(BlockExportBundle(const []), dryRun: r.nextBool()),
+        ),
+        8 => () async => h.engine.exportBlocks(),
         _ => () => h.engine.cancelExit(id),
       };
       try {

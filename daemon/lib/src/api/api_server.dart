@@ -279,6 +279,21 @@ final class ApiServer {
         }
         final body = CreateBlockRequest.fromJson(await _body(request));
         return (HttpStatus.created, (await engine.createBlock(body)).toJson());
+      // Not under `blocks/`: a block may have the id « export ».
+      case ['export', 'blocks']:
+        _allow(method, ['GET']);
+        return (HttpStatus.ok, engine.exportBlocks().toJson());
+      case ['import', 'blocks']:
+        _allow(method, ['POST']);
+        final body = BlockImportRequest.fromJson(
+          await _body(
+            request,
+            // Room for what surrounds the bundle.
+            maxBytes: kMaxImportBytes + 1024,
+            tooLarge: importTooLarge,
+          ),
+        );
+        return (HttpStatus.ok, (await engine.importBlocks(body)).toJson());
       case ['blocks', final id]:
         _allow(method, ['GET', 'PATCH', 'DELETE']);
         switch (method) {
@@ -440,12 +455,16 @@ final class ApiServer {
     }
   }
 
-  static Future<JsonMap> _body(HttpRequest request) async {
+  static Future<JsonMap> _body(
+    HttpRequest request, {
+    int maxBytes = _maxBodyBytes,
+    Exception Function()? tooLarge,
+  }) async {
     final bytes = BytesBuilder(copy: false);
     await for (final chunk in request) {
       bytes.add(chunk);
-      if (bytes.length > _maxBodyBytes) {
-        throw const FormatException('body too large');
+      if (bytes.length > maxBytes) {
+        throw tooLarge?.call() ?? const FormatException('body too large');
       }
     }
     final text = utf8.decode(bytes.takeBytes());

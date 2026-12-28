@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:args/args.dart';
 import 'package:verroudns_core/verroudns_core.dart';
 import 'package:verroudns_daemon/src/cli/api_client.dart';
+import 'package:verroudns_daemon/src/cli/block_transfer_command.dart';
 import 'package:verroudns_daemon/src/cli/cli_format.dart';
 import 'package:verroudns_daemon/src/cli/diagnose_command.dart';
 import 'package:verroudns_daemon/src/cli/update_command.dart';
@@ -67,6 +68,13 @@ Client (le moteur doit tourner) :
             [--remove-domain <domaine>]... [--always | --range ...]...
             [--enable | --disable] [--enable-at <date> | --cancel-start]
   block delete <id>
+  block export [<fichier>|-] [--force]
+      Sauvegarde des blocs en JSON (sans fichier : à l’écran), sans les
+      verrous ni les démarrages programmés. --force remplace un fichier.
+  block import <fichier>|- [--dry-run]
+      Ajoute les blocs d’un export, sans verrou. Les blocs existants ne
+      changent jamais : un bloc déjà présent est ignoré, un bloc différent
+      du même nom est ajouté à côté. --dry-run : montre sans rien faire.
   lock add <id> (--for <durée> | --until <date> | --during-slots
             [--freeze <durée>]) [--at <date>] [--text <longueur>]
             [--countdown <durée>]
@@ -90,12 +98,13 @@ actif. La sortie de secours se fait dans l’application.''';
 
 /// Entry point of the `verroudns` executable. Returns the process exit code.
 ///
-/// [environment] is injectable for tests.
+/// [environment] and [input] (the standard input) are injectable for tests.
 Future<int> runCli(
   List<String> args, {
   required StringSink out,
   required StringSink err,
   Map<String, String>? environment,
+  Stream<List<int>>? input,
 }) async {
   final ArgResults results;
   try {
@@ -242,7 +251,7 @@ Future<int> runCli(
     }
     final client = ApiClient(port: port, token: token);
     try {
-      return await _Commands(client, out).run(command);
+      return await _Commands(client, out, err, input ?? stdin).run(command);
     } finally {
       client.close();
     }
@@ -361,6 +370,8 @@ ArgParser _parser() {
     ..addCommand('list')
     ..addCommand('show')
     ..addCommand('delete')
+    ..addCommand('export', ArgParser()..addFlag('force', negatable: false))
+    ..addCommand('import', ArgParser()..addFlag('dry-run', negatable: false))
     ..addCommand(
       'add',
       ArgParser()
@@ -409,10 +420,12 @@ ArgParser _parser() {
 }
 
 final class _Commands {
-  _Commands(this.client, this.out);
+  _Commands(this.client, this.out, this.err, this.input);
 
   final ApiClient client;
   final StringSink out;
+  final StringSink err;
+  final Stream<List<int>> input;
 
   Future<int> run(ArgResults command) async {
     switch (command.name) {
@@ -424,8 +437,16 @@ final class _Commands {
         _sub(command, ['list']);
         out.write(formatTemplates(await client.templates()));
       case 'block':
-        await _block(
-          _sub(command, ['list', 'show', 'add', 'update', 'delete']),
+        return await _block(
+          _sub(command, [
+            'list',
+            'show',
+            'add',
+            'update',
+            'delete',
+            'export',
+            'import',
+          ]),
         );
       case 'lock':
         await _lock(_sub(command, ['add', 'extend', 'remove']));
@@ -444,7 +465,7 @@ final class _Commands {
     out.writeln(formatVpn(view));
   }
 
-  Future<void> _block(ArgResults sub) async {
+  Future<int> _block(ArgResults sub) async {
     switch (sub.name) {
       case 'list':
         final blocks = await client.blocks();
@@ -483,7 +504,28 @@ final class _Commands {
         final id = _id(sub);
         await client.deleteBlock(id);
         out.writeln('Bloc $id supprimé.');
+      case 'export':
+        if (sub.rest.length > 1) {
+          throw const FormatException('« export » attend un seul fichier');
+        }
+        return await exportBlocksCommand(
+          client,
+          target: sub.rest.firstOrNull,
+          force: sub.flag('force'),
+          out: out,
+          err: err,
+        );
+      case 'import':
+        return await importBlocksCommand(
+          client,
+          source: _single(sub, 'un fichier (« - » : entrée standard)'),
+          dryRun: sub.flag('dry-run'),
+          input: input,
+          out: out,
+          err: err,
+        );
     }
+    return 0;
   }
 
   UpdateBlockRequest _update(ArgResults sub) {

@@ -271,6 +271,9 @@ String _randomPath(Random r) {
     '/v1/setup',
     '/v1/fallback',
     '/v1/vpn',
+    '/v1/export/blocks',
+    '/v1/import/blocks',
+    '/v1/export/$id',
     '/v1/uninstall',
     '/v1/events',
     '/v1/',
@@ -317,6 +320,13 @@ Object? _vpnBodyJson(Random r) => {
 Object? _bodyJson(Random r, {String? target}) {
   if (target != null && target.startsWith('/v1/vpn') && r.chance(0.75)) {
     final valid = _vpnBodyJson(r);
+    return r.chance(0.3) ? r.mutateJson(valid) : valid;
+  }
+  if (target != null && target.startsWith('/v1/import') && r.chance(0.75)) {
+    final valid = {
+      'bundle': r.exportJson(),
+      if (r.chance(0.5)) 'dryRun': r.nextBool(),
+    };
     return r.chance(0.3) ? r.mutateJson(valid) : valid;
   }
   final valid = r.pick<Object? Function()>([

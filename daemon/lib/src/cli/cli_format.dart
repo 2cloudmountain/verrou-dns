@@ -300,3 +300,42 @@ List<Weekday> _parseDays(String spec) {
       if (item.contains('-')) ...interval(item) else day(item),
   ];
 }
+
+/// What an import did, or would do, for each block of [bundle].
+String formatImport(BlockExportBundle bundle, BlockImportResult result) {
+  final (added, skipped) = (result.addedCount, result.skippedCount);
+  return [
+    if (result.dryRun) 'Simulation : rien n’est modifié.',
+    if (result.items.isEmpty) 'Aucun bloc dans cet export.',
+    for (final (i, item) in result.items.indexed)
+      _formatImportItem(item, bundle.blocks.elementAtOrNull(i)),
+    if (result.items.isNotEmpty)
+      '$added bloc(s) ajouté(s), $skipped déjà présent(s).',
+    if (added > 0) _importReminder,
+  ].join('\n');
+}
+
+const _importReminder =
+    'Un bloc importé n’est jamais verrouillé ; les blocs existants ne '
+    'changent pas.';
+
+String _formatImportItem(BlockImportItem item, ExportedBlock? block) {
+  final name = '« ${item.name} »';
+  final content = [
+    if (block != null) ...[
+      '${block.domains.length} domaine(s)',
+      formatSchedule(block.schedule),
+      if (!block.enabled) 'désactivé',
+    ],
+  ].join(', ');
+  return switch (item.action) {
+    BlockImportAction.added => '  + $name : ajouté (${item.blockId}), $content',
+    BlockImportAction.renamed =>
+      '  + $name : ajouté sous le nom « ${item.blockName} » '
+          '(${item.blockId}), un autre bloc porte déjà ce nom ; $content',
+    BlockImportAction.skipped =>
+      '  = $name : déjà présent (${item.blockId}), rien à ajouter',
+    BlockImportAction.unknown =>
+      '  ? $name : voir « verroudns block show ${item.blockId} »',
+  };
+}

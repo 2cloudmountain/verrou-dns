@@ -52,6 +52,14 @@ final class ApiClient {
 
   Future<void> deleteBlock(String id) => _send('DELETE', 'blocks/${_id(id)}');
 
+  Future<BlockExportBundle> exportBlocks() async =>
+      BlockExportBundle.fromJson(await _send('GET', 'export/blocks'));
+
+  Future<BlockImportResult> importBlocks(BlockImportRequest request) async =>
+      BlockImportResult.fromJson(
+        (await _send('POST', 'import/blocks', request.toJson()))!,
+      );
+
   Future<BlockView> lock(String id, LockRequest request) async =>
       BlockView.fromJson(
         (await _send('POST', 'blocks/${_id(id)}/lock', request.toJson()))!,

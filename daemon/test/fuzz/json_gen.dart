@@ -146,6 +146,32 @@ extension JsonRandom on Random {
           'tiktok.com',
         ]);
 
+  /// An export of blocks as JSON, valid most of the time.
+  Map<String, Object?> exportJson() => {
+    'format': 'verroudns-blocks',
+    'schemaVersion': chance(0.95) ? 1 : pick(fuzzOddNumbers),
+    'blocks': [
+      for (var i = 0, n = range(0, 5); i < n; i++)
+        {
+          'name': pick([
+            'A',
+            'a ',
+            'A (2)',
+            'B',
+            'Réseaux 🎮',
+            'x' * 80,
+            '${'x' * 76} (2)',
+            '\u001Bz',
+            if (chance(0.1)) text(range(0, 100)),
+          ]),
+          'domains': [for (var j = 0, n = range(0, 4); j < n; j++) domain()],
+          'schedule': scheduleJson(),
+          'enabled': chance(0.8),
+          if (chance(0.03)) pick(const ['lock', 'pendingLock', 'id']): null,
+        },
+    ],
+  };
+
   /// Applies 1 to 3 structural mutations to [value] (a decoded JSON value):
   /// removed or added keys, values of another type, wrapped values.
   Object? mutateJson(Object? value) {
@@ -232,4 +258,8 @@ const _keys = [
   'exitState',
   'timeZone',
   'endsAt',
+  'format',
+  'bundle',
+  'dryRun',
+  'pendingLock',
 ];

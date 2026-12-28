@@ -360,6 +360,29 @@ final class Engine {
     _log('Bloc supprimé : $id.');
   }
 
+  /// The export of every block, without the locks. Refused in the degraded
+  /// mode: the blocks are unknown, and an empty export could replace a good
+  /// one.
+  BlockExportBundle exportBlocks() {
+    _requireReadableState();
+    return BlockExportBundle.fromBlocks(state.blocks);
+  }
+
+  /// Adds the blocks of an export; the existing ones never change. With
+  /// `dryRun`, only answers what it would do.
+  Future<BlockImportResult> importBlocks(BlockImportRequest request) async {
+    if (request.dryRun) {
+      _requireWritable();
+      return blocks.importBlocks(_settled(), request, _ruleTime).$2;
+    }
+    final result = await _mutate((s, t) => blocks.importBlocks(s, request, t));
+    _log(
+      'Import de blocs : ${result.addedCount} ajouté(s), '
+      '${result.skippedCount} déjà présent(s).',
+    );
+    return result;
+  }
+
   Future<BlockView> lockBlock(String id, LockRequest request) async {
     _requireWritable();
     ExitPassword? password;
@@ -893,17 +916,21 @@ final class Engine {
 
   /// Refuses any change in the degraded mode and during the uninstallation.
   void _requireWritable() {
+    _requireReadableState();
+    if (_uninstalling) {
+      throw RuleViolationException.single(
+        ErrorCodes.uninstallInProgress,
+        'Désinstallation en cours : plus aucune modification possible.',
+      );
+    }
+  }
+
+  void _requireReadableState() {
     if (isDegraded) {
       throw RuleViolationException.single(
         ErrorCodes.stateUnreadable,
         'État illisible (mode dégradé) : le moteur est en lecture seule. '
         r'Voir le journal logs\degraded.log.',
-      );
-    }
-    if (_uninstalling) {
-      throw RuleViolationException.single(
-        ErrorCodes.uninstallInProgress,
-        'Désinstallation en cours : plus aucune modification possible.',
       );
     }
   }
