@@ -118,6 +118,11 @@ abstract final class ErrorCodes {
   static const stateUnreadable = 'STATE_UNREADABLE';
   static const vpnNothingPending = 'VPN_NOTHING_PENDING';
 
+  // Import of blocks.
+  static const invalidImportFile = 'INVALID_IMPORT_FILE';
+  static const invalidImportVersion = 'INVALID_IMPORT_VERSION';
+  static const invalidImportLock = 'INVALID_IMPORT_LOCK';
+
   // Uninstallation.
   static const uninstallForbiddenByLock = 'UNINSTALL_FORBIDDEN_BY_LOCK';
   static const uninstallForbiddenDegraded = 'UNINSTALL_FORBIDDEN_DEGRADED';
