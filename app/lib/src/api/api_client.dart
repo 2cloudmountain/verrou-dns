@@ -15,6 +15,14 @@ abstract interface class VerrouApi {
   Future<BlockView> createBlock(CreateBlockRequest request);
   Future<BlockView> updateBlock(String id, UpdateBlockRequest request);
   Future<void> deleteBlock(String id);
+
+  /// Every block, without its lock.
+  Future<BlockExportBundle> exportBlocks();
+
+  /// Adds the blocks of an export; the existing ones never change. With
+  /// `dryRun`, only answers what it would do.
+  Future<BlockImportResult> importBlocks(BlockImportRequest request);
+
   Future<BlockView> lock(String id, LockRequest request);
   Future<BlockView> extendLock(String id, ExtendLockRequest request);
 
@@ -75,6 +83,18 @@ final class HttpVerrouApi implements VerrouApi {
 
   @override
   Future<void> deleteBlock(String id) => _send('DELETE', 'blocks/${_id(id)}');
+
+  @override
+  Future<BlockExportBundle> exportBlocks() =>
+      _json(BlockExportBundle.fromJson, 'GET', 'export/blocks');
+
+  @override
+  Future<BlockImportResult> importBlocks(BlockImportRequest request) => _json(
+    BlockImportResult.fromJson,
+    'POST',
+    'import/blocks',
+    request.toJson(),
+  );
 
   @override
   Future<BlockView> lock(String id, LockRequest request) => _json(

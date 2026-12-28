@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:verroudns_app/src/api/api_client.dart';
 import 'package:verroudns_app/src/api/events_connection.dart';
 import 'package:verroudns_app/src/app.dart';
+import 'package:verroudns_app/src/desktop/block_files.dart';
 import 'package:verroudns_app/src/desktop/login_item.dart';
 import 'package:verroudns_app/src/desktop/window_control.dart';
 import 'package:verroudns_app/src/state/notifications.dart';
@@ -242,6 +243,37 @@ final class FakeApi implements VerrouApi {
   @override
   Future<void> deleteBlock(String id) async => _check('deleteBlock $id');
 
+  /// The requests of [importBlocks], in order.
+  final imports = <BlockImportRequest>[];
+
+  /// Answer of [importBlocks] instead of the real rule of core.
+  BlockImportResult? importAnswer;
+
+  /// Holds back the answer of [importBlocks] until completed.
+  Completer<void>? importGate;
+
+  @override
+  Future<BlockExportBundle> exportBlocks() async {
+    _check('exportBlocks');
+    return BlockExportBundle.fromBlocks(currentBlocks.map((v) => v.block));
+  }
+
+  @override
+  Future<BlockImportResult> importBlocks(BlockImportRequest request) async {
+    imports.add(request);
+    await importGate?.future;
+    _check(request.dryRun ? 'importBlocks dryRun' : 'importBlocks');
+    if (importAnswer case final answer?) return answer;
+    final plan = planBlockImport(
+      currentBlocks.map((v) => v.block),
+      request.bundle,
+    );
+    if (!request.dryRun) {
+      currentBlocks = [...currentBlocks, for (final b in plan.added) view(b)];
+    }
+    return BlockImportResult(plan.items, dryRun: request.dryRun);
+  }
+
   @override
   Future<BlockView> lock(String id, LockRequest request) async {
     _check('lock $id');
@@ -410,6 +442,31 @@ final class FakeLoginItem implements LoginItem {
   Future<void> disable() async => enabled = false;
 }
 
+/// The open and save panels: [opened] is the file the user chooses (`null`:
+/// cancelled), [savePath] where they save.
+final class FakeBlockFiles implements BlockFiles {
+  List<int>? opened;
+  String? savePath = '/tmp/blocs.json';
+  Exception? error;
+
+  final saved = <({String suggestedName, String content})>[];
+
+  @override
+  Future<List<int>?> open() async {
+    if (error case final error?) throw error;
+    return opened;
+  }
+
+  @override
+  Future<String?> save(String suggestedName, String content) async {
+    if (error case final error?) throw error;
+    if (savePath != null) {
+      saved.add((suggestedName: suggestedName, content: content));
+    }
+    return savePath;
+  }
+}
+
 final class FakeWindow implements WindowControl {
   final calls = <String>[];
 
@@ -429,6 +486,7 @@ List<Override> fakeOverrides({
   required FakeEvents events,
   LoginItem? loginItem,
   WindowControl? window,
+  BlockFiles? blockFiles,
   NotificationSettingsStore? notificationSettings,
   Duration Function()? monotonic,
 }) => [
@@ -436,6 +494,7 @@ List<Override> fakeOverrides({
   eventsProvider.overrideWithValue(events),
   loginItemProvider.overrideWithValue(loginItem ?? FakeLoginItem()),
   windowControlProvider.overrideWithValue(window ?? FakeWindow()),
+  blockFilesProvider.overrideWithValue(blockFiles ?? FakeBlockFiles()),
   monotonicClockProvider.overrideWithValue(monotonic ?? () => Duration.zero),
   statusPollIntervalProvider.overrideWithValue(const Duration(hours: 1)),
   // Never the user's settings file.
@@ -459,6 +518,7 @@ Future<void> pumpApp(
   required FakeApi api,
   required FakeEvents events,
   LoginItem? loginItem,
+  BlockFiles? blockFiles,
   NotificationSettingsStore? notificationSettings,
   Duration Function()? monotonic,
 }) async {
@@ -470,6 +530,7 @@ Future<void> pumpApp(
         api: api,
         events: events,
         loginItem: loginItem,
+        blockFiles: blockFiles,
         notificationSettings: notificationSettings,
         monotonic: monotonic,
       ),

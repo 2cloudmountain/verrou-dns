@@ -18,8 +18,8 @@ Optional arguments (like the CLI): `--data-dir <folder>`, `--port <port>`, and `
 ## Layout
 - `lib/src/api/`: HTTP and WebSocket client, token lookup (isolated layer, `VerrouApi` and `EngineEventsConnection` interfaces).
 - `lib/src/state/`: state (Riverpod).
-- `lib/src/ui/`: screens (status, blocks, editor, locking, challenge, settings).
-- `lib/src/desktop/`: window, tray icon, single instance, launch at login.
+- `lib/src/ui/`: screens (status, blocks, export and import, editor, locking, challenge, settings).
+- `lib/src/desktop/`: window, tray icon, single instance, launch at login, open and save panels (`file_selector`).
 - `windows/runner/`, `macos/Runner/`: native channel `verroudns/window` (show, hide, quit).
 
 ## Tests
