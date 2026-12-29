@@ -212,7 +212,7 @@ An import (`POST /v1/import/blocks` with `{"bundle": …, "dryRun": false}`) **n
 - the name is free: the block is **added**;
 - otherwise it is **added next to the existing one**, as *"Name (2)"*.
 
-It is all or nothing: one invalid block, more than 5,000 distinct domains or 200 blocks in total, and nothing is imported. Reading is strict: a file with a lock field or an unknown field is refused rather than partly read. The limit is 4 MiB per file.
+It is all or nothing: one invalid block, more than 5,000 distinct domains or 200 blocks in total, and nothing is imported. Reading is strict: a file or a request with a lock field or an unknown field is refused rather than partly read. The limit is 4 MiB per file.
 
 ### Desktop app
 

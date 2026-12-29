@@ -267,6 +267,7 @@ final class FakeApi implements VerrouApi {
     final plan = planBlockImport(
       currentBlocks.map((v) => v.block),
       request.bundle,
+      EvaluationTime(trustedNow: engineNow, bestEffortNow: engineNow),
     );
     if (!request.dryRun) {
       currentBlocks = [...currentBlocks, for (final b in plan.added) view(b)];

@@ -1,8 +1,13 @@
+import 'dart:collection';
+import 'dart:typed_data';
+
 import 'package:meta/meta.dart';
 import 'package:verroudns_core/src/errors.dart';
 import 'package:verroudns_core/src/json.dart';
 import 'package:verroudns_core/src/model/block.dart';
+import 'package:verroudns_core/src/model/block_activity.dart';
 import 'package:verroudns_core/src/model/block_limits.dart';
+import 'package:verroudns_core/src/schedule/schedule.dart';
 import 'package:verroudns_core/src/transfer/block_export.dart';
 
 // Import of an export of the blocks. One rule, which makes the import unable
@@ -24,10 +29,14 @@ import 'package:verroudns_core/src/transfer/block_export.dart';
 final class BlockImportRequest {
   const BlockImportRequest(this.bundle, {this.dryRun = false});
 
-  factory BlockImportRequest.fromJson(JsonMap json) => BlockImportRequest(
-    BlockExportBundle.fromJson(json['bundle']),
-    dryRun: readField<bool?>(json, 'dryRun') ?? false,
-  );
+  /// Strict: with a misspelled `dryRun` ignored, a preview would import.
+  factory BlockImportRequest.fromJson(JsonMap json) {
+    checkImportFields(json, const {'bundle', 'dryRun'});
+    return BlockImportRequest(
+      BlockExportBundle.fromJson(json['bundle']),
+      dryRun: readField<bool?>(json, 'dryRun') ?? false,
+    );
+  }
 
   final BlockExportBundle bundle;
   final bool dryRun;
@@ -142,13 +151,15 @@ typedef BlockImportPlan = ({List<Block> added, List<BlockImportItem> items});
 
 /// Plans the import of [bundle] next to the [existing] blocks (the rule is at
 /// the top of this file). Throws a [RuleViolationException] when any block or
-/// the total is refused: then nothing at all must be imported.
+/// the total is refused: then nothing at all must be imported. [time] is the
+/// engine's, for the hours of the locked blocks.
 ///
 /// Two blocks of the file may have the same name, as in the engine: they are
 /// compared with the existing blocks only, and both added.
 BlockImportPlan planBlockImport(
   Iterable<Block> existing,
   BlockExportBundle bundle,
+  EvaluationTime time,
 ) {
   final current = existing.toList();
   final violations = [
@@ -164,18 +175,20 @@ BlockImportPlan planBlockImport(
   if (violations.isNotEmpty) throw RuleViolationException(violations);
 
   final ids = {for (final b in current) b.id};
-  final currentKeys = [for (final b in current) _nameKey(b.name)];
+  final coverage = _Coverage(bundle, time);
+  final currentKeys = [for (final b in current) blockNameKey(b.name)];
   final usedNames = {
     ...currentKeys,
-    for (final b in bundle.blocks) _nameKey(b.name),
+    for (final b in bundle.blocks) blockNameKey(b.name),
   };
   final added = <Block>[];
   final items = <BlockImportItem>[];
   for (final block in bundle.blocks) {
-    final key = _nameKey(block.name);
+    final key = blockNameKey(block.name);
     final same = [
       for (final (i, b) in current.indexed)
-        if (_isNameOrVariant(currentKeys[i], block.name) && _covers(b, block))
+        if (_isNameOrVariant(currentKeys[i], block.name) &&
+            coverage.covers(b, block))
           b,
     ].firstOrNull;
     if (same != null) {
@@ -192,7 +205,7 @@ BlockImportPlan planBlockImport(
     var name = block.name;
     final renamed = currentKeys.contains(key);
     if (renamed) {
-      for (var n = 2; !usedNames.add(_nameKey(name)); n++) {
+      for (var n = 2; !usedNames.add(blockNameKey(name)); n++) {
         name = _variant(block.name, n);
       }
     }
@@ -227,21 +240,74 @@ BlockImportPlan planBlockImport(
   return (added: List.unmodifiable(added), items: List.unmodifiable(items));
 }
 
-/// Whether [existing] already blocks everything [imported] would, whenever it
-/// would.
-bool _covers(Block existing, ExportedBlock imported) =>
-    (existing.enabled || !imported.enabled) &&
-    existing.domains.containsAll(imported.domains) &&
-    existing.schedule.isSupersetOf(imported.schedule);
+/// Compares the existing blocks with those of the file. Up to 200 x 200
+/// comparisons of 5,000 domains: they are done on bits, one per domain of the
+/// file, computed once per block.
+final class _Coverage {
+  _Coverage(BlockExportBundle bundle, this._time) {
+    for (final block in bundle.blocks) {
+      for (final domain in block.domains) {
+        _places.putIfAbsent(domain, () => _places.length);
+      }
+    }
+  }
 
-/// Names are compared without case nor control characters.
-String _nameKey(String name) => cleanBlockName(name).toLowerCase();
+  final EvaluationTime _time;
+
+  /// Ordered, not hashed: see the top of block_export.dart.
+  final _places = SplayTreeMap<String, int>();
+  final _bits = Map<Object, Uint32List>.identity();
+  final _sameHours = Map<Block, bool>.identity();
+
+  /// Whether [existing] already blocks everything [imported] would, whenever
+  /// it would.
+  bool covers(Block existing, ExportedBlock imported) =>
+      (existing.enabled || !imported.enabled) &&
+      existing.schedule.isSupersetOf(imported.schedule) &&
+      _hasDomains(existing, imported) &&
+      (_sameHours[existing] ??= _isOnLocalTime(existing));
+
+  bool _hasDomains(Block existing, ExportedBlock imported) {
+    final has = _bitsOf(existing, existing.domains);
+    final wanted = _bitsOf(imported, imported.domains);
+    for (var i = 0; i < wanted.length; i++) {
+      if (wanted[i] & ~has[i] != 0) return false;
+    }
+    return true;
+  }
+
+  Uint32List _bitsOf(Object block, Set<String> domains) =>
+      _bits.putIfAbsent(block, () {
+        final bits = Uint32List((_places.length + 31) ~/ 32);
+        for (final domain in domains) {
+          final place = _places[domain];
+          if (place != null) bits[place ~/ 32] |= 1 << (place % 32);
+        }
+        return bits;
+      });
+
+  /// Whether the hours of [block] are those of the clock of this computer,
+  /// as those of an imported block will be. A lock keeps the time zone it
+  /// was created in. A year has all the daylight saving changes.
+  bool _isOnLocalTime(Block block) {
+    final lock = block.lock;
+    if (lock == null || block.schedule.isSupersetOf(const AlwaysSchedule())) {
+      return true;
+    }
+    final now = _time.bestEffortNow;
+    for (var day = 0; day <= 366; day++) {
+      final at = now.add(Duration(days: day));
+      if (lock.timeZone.offsetAt(at) != _time.zone.offsetAt(at)) return false;
+    }
+    return true;
+  }
+}
 
 /// Whether [key] is [name], or a name an import gave to it (`name (2)`).
 bool _isNameOrVariant(String key, String name) {
-  if (key == _nameKey(name)) return true;
+  if (key == blockNameKey(name)) return true;
   final n = int.tryParse(_suffix.firstMatch(key)?.group(1) ?? '');
-  return n != null && key == _nameKey(_variant(name, n));
+  return n != null && key == blockNameKey(_variant(name, n));
 }
 
 final _suffix = RegExp(r' \((\d{1,6})\)$');

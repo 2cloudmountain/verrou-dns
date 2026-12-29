@@ -77,6 +77,23 @@ List<int> _file(Random r, Engine engine) {
   };
 }
 
+Object? _decoded(List<int> bytes) => jsonDecode(
+  bytes.first == 0xFF
+      ? String.fromCharCodes([
+          for (var i = 2; i < bytes.length; i += 2)
+            bytes[i] | bytes[i + 1] << 8,
+        ])
+      : utf8.decode(bytes),
+);
+
+bool _speaksOfLock(Object? json) => switch (json) {
+  Map<String, Object?>() =>
+    json.keys.any(const {'lock', 'pendingLock'}.contains) ||
+        json.values.any(_speaksOfLock),
+  List<Object?>() => json.any(_speaksOfLock),
+  _ => false,
+};
+
 Future<void> _import(Random r) async {
   final h = await EngineHarness.create(
     state: _state(r),
@@ -103,6 +120,9 @@ Future<void> _importOnce(Random r, EngineHarness h) async {
   final BlockImportResult result;
   try {
     bundle = BlockExportBundle.parseBytes(bytes);
+    if (_speaksOfLock(_decoded(bytes))) {
+      fuzzFail('a file with a lock was accepted');
+    }
     final preview = await engine.importBlocks(
       BlockImportRequest(bundle, dryRun: true),
     );
@@ -146,6 +166,11 @@ Future<void> _importOnce(Random r, EngineHarness h) async {
         !block.domains.containsAll(asked.domains) ||
         (asked.enabled && !block.enabled)) {
       fuzzFail('$item does not block what the file asked for');
+    }
+    if (item.action != BlockImportAction.skipped &&
+        (block.enabled != asked.enabled ||
+            block.domains.length != asked.domains.length)) {
+      fuzzFail('$item is not what the file asked for');
     }
     for (var n = 0; n < 200; n++) {
       final minute = r.nextInt(minutesPerWeek);

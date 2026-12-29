@@ -36,7 +36,8 @@ export 'src/schedule/week_coverage.dart'
 export 'src/time/frozen_time_zone.dart';
 export 'src/time/time_zone.dart';
 export 'src/time/trusted_clock.dart';
-export 'src/transfer/block_export.dart' hide cleanBlockName;
+export 'src/transfer/block_export.dart'
+    hide blockNameKey, checkImportFields, cleanBlockName;
 export 'src/transfer/block_import.dart';
 export 'src/update/release_manifest.dart';
 export 'src/update/update_rules.dart';

@@ -43,8 +43,19 @@ void main() {
     enabled: enabled,
   );
 
-  BlockImportPlan plan(List<Block> blocks, List<ExportedBlock> file) =>
-      planBlockImport(blocks, BlockExportBundle(file));
+  EvaluationTime at(TimeZoneResolver zone) => EvaluationTime(
+    trustedNow: DateTime.utc(2026, 7, 5),
+    bestEffortNow: DateTime.utc(2026, 7, 5),
+    zone: zone,
+  );
+
+  final utcNow = at(const FixedOffsetZone());
+
+  BlockImportPlan plan(
+    List<Block> blocks,
+    List<ExportedBlock> file, {
+    EvaluationTime? time,
+  }) => planBlockImport(blocks, BlockExportBundle(file), time ?? utcNow);
 
   List<BlockImportAction> actions(BlockImportPlan plan) => [
     for (final i in plan.items) i.action,
@@ -89,7 +100,7 @@ void main() {
           imported('N', schedule: weekly(Weekday.sunday, '23:00', '01:00')),
         ]).encode(),
       );
-      final block = planBlockImport(const [], file).added.single;
+      final block = planBlockImport(const [], file, utcNow).added.single;
       // Sunday 2026-07-05 23:30 in Paris, 21:30 UTC.
       final night = DateTime.utc(2026, 7, 5, 21, 30);
 
@@ -213,6 +224,48 @@ void main() {
       expect(result.added.single.lock, isNull);
     });
 
+    test('a lock from another time zone does not cover the same hours', () {
+      final schedule = weekly(Weekday.monday, '09:00', '10:00');
+      final paris = at(const Paris2026Zone());
+      final file = [imported('YT', schedule: schedule)];
+      BlockImportAction action(Block block, EvaluationTime time) =>
+          plan([block], file, time: time).items.single.action;
+
+      final locked = existing('YT', schedule: schedule, lock: lock);
+      expect(action(locked, utcNow), BlockImportAction.skipped);
+      expect(action(locked, paris), BlockImportAction.renamed);
+      // On the computer's time, or at any time: the zone changes nothing.
+      expect(
+        action(existing('YT', schedule: schedule), paris),
+        BlockImportAction.skipped,
+      );
+      expect(
+        action(existing('YT', lock: lock), paris),
+        BlockImportAction.skipped,
+      );
+    });
+
+    test('a name that only looks free is taken', () {
+      for (final name in ['YT\u200D', 'Y\u00ADT', 'yt\uFE0F', 'Y\u200CT']) {
+        final result = plan(
+          [existing('YT')],
+          [
+            imported(name),
+            imported(name, domains: ['more.com']),
+          ],
+        );
+        expect(actions(result), [
+          BlockImportAction.skipped,
+          BlockImportAction.renamed,
+        ]);
+      }
+      // The joiners of an emoji are kept.
+      expect(
+        plan([], [imported('👨\u200D👩')]).added.single.name,
+        '👨\u200D👩',
+      );
+    });
+
     test('the new name avoids the existing ones and those of the file', () {
       final result = plan(
         [
@@ -280,6 +333,7 @@ void main() {
       final again = planBlockImport(
         blocks,
         BlockExportBundle.fromBlocks(blocks),
+        utcNow,
       );
 
       expect(again.added, isEmpty);
@@ -319,6 +373,14 @@ void main() {
       );
       expect(
         () => plan([], [for (var i = 0; i <= kMaxBlocks; i++) imported('F$i')]),
+        refused(ErrorCodes.tooManyBlocks),
+      );
+      // Even when none would be added.
+      expect(
+        () => plan(
+          [existing('A')],
+          [for (var i = 0; i <= kMaxBlocks; i++) imported('A')],
+        ),
         refused(ErrorCodes.tooManyBlocks),
       );
     });
@@ -370,6 +432,18 @@ void main() {
         () => BlockImportRequest.fromJson(const <String, Object?>{}),
         refused(ErrorCodes.invalidImportFile),
       );
+      for (final (field, code) in [
+        ('dry_run', ErrorCodes.invalidImportFile),
+        ('lock', ErrorCodes.invalidImportLock),
+      ]) {
+        expect(
+          () => BlockImportRequest.fromJson({
+            'bundle': bundle.toJson(),
+            field: true,
+          }),
+          refused(code, field),
+        );
+      }
     });
 
     test('the result round-trips and counts', () {

@@ -113,6 +113,24 @@ void main() {
       );
     });
 
+    test('a large export is compact, to stay importable', () {
+      final domains = [for (var i = 0; i < 5000; i++) 'domain-$i.example.com'];
+      final bundle = BlockExportBundle([
+        for (var i = 0; i < 25; i++)
+          ExportedBlock(
+            name: 'B$i',
+            domains: domains,
+            schedule: const AlwaysSchedule(),
+            enabled: true,
+          ),
+      ]);
+
+      expect(
+        BlockExportBundle.parseBytes(utf8.encode(bundle.encode())),
+        bundle,
+      );
+    });
+
     test('a name with invisible characters stays importable', () {
       Block named(String name) => Block(
         id: 'the-id',
@@ -246,6 +264,83 @@ void main() {
           refused(ErrorCodes.invalidImportLock),
         );
       }
+    });
+
+    test('refuses a lock or an unknown field inside the schedule too', () {
+      const range = {'start': '09:00', 'end': '10:00'};
+      for (final (field, code) in [
+        ('lock', ErrorCodes.invalidImportLock),
+        ('autre', ErrorCodes.invalidImportFile),
+      ]) {
+        for (final schedule in [
+          {'type': 'always', field: 1},
+          {'type': 'weekly', 'days': <String, Object?>{}, field: 1},
+          {
+            'type': 'weekly',
+            'days': {field: <Object?>[]},
+          },
+          {
+            'type': 'weekly',
+            'days': {
+              'mon': [
+                {...range, field: 1},
+              ],
+            },
+          },
+        ]) {
+          expect(
+            () => ExportedBlock.fromJson(blockJson({'schedule': schedule})),
+            refused(code, field),
+            reason: '$schedule',
+          );
+        }
+      }
+    });
+
+    test('checks the lengths before reading the items', () {
+      // The items are invalid: another code would mean they were read.
+      expect(
+        () => BlockExportBundle.fromJson(
+          bundleJson(blocks: List.filled(kMaxBlocks + 1, null)),
+        ),
+        refused(ErrorCodes.tooManyBlocks),
+      );
+      expect(
+        () => ExportedBlock.fromJson(
+          blockJson({'domains': List.filled(kMaxDistinctDomains + 1, null)}),
+        ),
+        refused(ErrorCodes.tooManyDomains, 'Bloc n° 1'),
+      );
+      expect(
+        () => ExportedBlock.fromJson(
+          blockJson({
+            'schedule': {
+              'type': 'weekly',
+              'days': {'mon': List.filled(kMaxRangesPerDay + 1, null)},
+            },
+          }),
+        ),
+        refused(ErrorCodes.tooManyTimeRanges),
+      );
+    });
+
+    test('stops at 5000 distinct domains in the file', () {
+      JsonMap block(int from, int count) => blockJson({
+        'domains': [for (var i = from; i < from + count; i++) 'd$i.com'],
+      });
+
+      expect(
+        BlockExportBundle.fromJson(
+          bundleJson(blocks: [block(0, 5000), block(0, 5000)]),
+        ).blocks,
+        hasLength(2),
+      );
+      expect(
+        () => BlockExportBundle.fromJson(
+          bundleJson(blocks: [block(0, 5000), block(5000, 1), blockJson()]),
+        ),
+        refused(ErrorCodes.tooManyDomains),
+      );
     });
 
     test('refuses an unknown or missing field, never dropped in silence', () {

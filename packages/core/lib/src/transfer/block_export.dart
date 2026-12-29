@@ -5,6 +5,7 @@ import 'package:meta/meta.dart';
 import 'package:verroudns_core/src/errors.dart';
 import 'package:verroudns_core/src/json.dart';
 import 'package:verroudns_core/src/model/block.dart';
+import 'package:verroudns_core/src/model/block_limits.dart';
 import 'package:verroudns_core/src/model/domain.dart';
 import 'package:verroudns_core/src/schedule/schedule.dart';
 
@@ -15,6 +16,11 @@ import 'package:verroudns_core/src/schedule/schedule.dart';
 // French message: the file comes from outside, and the user reads the
 // message. An unknown field is refused, never dropped in silence: any change
 // of the format bumps [BlockExportBundle.schemaVersion].
+//
+// The engine reads it on the thread that answers the DNS: the lengths are
+// checked on the raw lists, before anything is built or sorted, and the
+// domains go in ordered sets, which no choice of names can slow down (a hash
+// set can be made quadratic).
 
 /// Largest export file read, and largest body of an import request.
 const int kMaxImportBytes = 4 * 1024 * 1024;
@@ -25,14 +31,14 @@ const int kMaxImportBytes = 4 * 1024 * 1024;
 final class ExportedBlock {
   /// Validates and normalizes like [Block]. The name also loses its control
   /// characters: a file from elsewhere must not drive the terminal of the
-  /// CLI, nor pass a name off as another one.
+  /// CLI.
   ExportedBlock({
     required String name,
     required Iterable<String> domains,
     required this.schedule,
     required this.enabled,
   }) : name = _checkedName(name),
-       domains = Set.unmodifiable(
+       domains = UnmodifiableSetView(
          SplayTreeSet<String>.of(domains.map(Domains.normalize)),
        );
 
@@ -56,18 +62,19 @@ final class ExportedBlock {
     final place = 'Bloc n° ${index + 1}';
     final (map, name) = _located(place, () {
       final map = asJsonMap(json, 'block');
-      _checkFields(map, const {'name', 'domains', 'schedule', 'enabled'});
+      checkImportFields(map, const {'name', 'domains', 'schedule', 'enabled'});
       return (map, _checkedName(readField<String>(map, 'name')));
     });
-    return _located(
-      '$place (« $name »)',
-      () => ExportedBlock(
+    return _located('$place (« $name »)', () {
+      final domains = readField<List<Object?>>(map, 'domains');
+      if (domains.length > kMaxDistinctDomains) throw _tooManyDomains();
+      return ExportedBlock(
         name: name,
         domains: readList<String>(map, 'domains'),
-        schedule: Schedule.fromJson(asJsonMap(map['schedule'], 'schedule')),
+        schedule: _readSchedule(map['schedule']),
         enabled: readField<bool>(map, 'enabled'),
-      ),
-    );
+      );
+    });
   }
 
   final String name;
@@ -113,6 +120,24 @@ final class ExportedBlock {
     }
     return name;
   }
+
+  static Schedule _readSchedule(Object? json) {
+    final map = asJsonMap(json, 'schedule');
+    checkImportFields(map, {'type', if (map['type'] == 'weekly') 'days'});
+    if (map['days'] case final Map<String, Object?> days) {
+      // The names of the days are checked by [Schedule.fromJson], except for
+      // the fields of a lock, which have their own message.
+      checkImportFields(days, days.keys.toSet());
+      for (final ranges in days.values.whereType<List<Object?>>()) {
+        final tooMany = validateDayRangeCount(ranges.length);
+        if (tooMany.isNotEmpty) throw RuleViolationException(tooMany);
+        for (final range in ranges.whereType<Map<String, Object?>>()) {
+          checkImportFields(range, const {'start', 'end'});
+        }
+      }
+    }
+    return Schedule.fromJson(map);
+  }
 }
 
 /// `GET /v1/export/blocks`, and the content of an export file.
@@ -145,13 +170,21 @@ final class BlockExportBundle {
       if (version < 1) {
         throw FormatException('schemaVersion $version');
       }
-      _checkFields(map, const {'format', 'schemaVersion', 'blocks'});
-      return readList<Object?>(map, 'blocks');
+      checkImportFields(map, const {'format', 'schemaVersion', 'blocks'});
+      final blocks = readField<List<Object?>>(map, 'blocks');
+      final tooMany = validateBlockCount(blocks.length);
+      if (tooMany.isNotEmpty) throw RuleViolationException(tooMany);
+      return blocks;
     });
-    return BlockExportBundle([
-      for (final (i, raw) in rawBlocks.indexed)
-        ExportedBlock.fromJson(raw, index: i),
-    ]);
+    final blocks = <ExportedBlock>[];
+    final distinct = SplayTreeSet<String>();
+    for (final (i, raw) in rawBlocks.indexed) {
+      final block = ExportedBlock.fromJson(raw, index: i);
+      distinct.addAll(block.domains);
+      if (distinct.length > kMaxDistinctDomains) throw _tooManyDomains();
+      blocks.add(block);
+    }
+    return BlockExportBundle(blocks);
   }
 
   /// Reads the text of an export file (a leading byte order mark is
@@ -189,9 +222,16 @@ final class BlockExportBundle {
     'blocks': [for (final b in blocks) b.toJson()],
   };
 
-  /// The text of the file: indented, stable across runs.
-  String encode() =>
-      '${const JsonEncoder.withIndent('  ').convert(toJson())}\n';
+  /// The text of the file, stable across runs: indented, unless it would then
+  /// be too large to be imported.
+  String encode() {
+    final json = toJson();
+    final text = const JsonEncoder.withIndent('  ').convert(json);
+    // Only the names are not ASCII: a rough limit is enough.
+    return text.length < kMaxImportBytes * 0.9
+        ? '$text\n'
+        : '${jsonEncode(json)}\n';
+  }
 
   @override
   bool operator ==(Object other) {
@@ -237,15 +277,28 @@ RuleViolationException importTooLarge() => RuleViolationException.single(
   'Export trop gros : ${kMaxImportBytes ~/ (1024 * 1024)} Mo au plus.',
 );
 
+RuleViolationException _tooManyDomains() => RuleViolationException.single(
+  ErrorCodes.tooManyDomains,
+  'Trop de domaines : $kMaxDistinctDomains au plus.',
+);
+
 /// [name] with each run of invisible characters (control characters, line
 /// separators, marks of text direction, zero-width spaces) as one space,
-/// trimmed.
+/// trimmed. The joiners inside emojis and some scripts stay: see
+/// `blockNameKey` to compare names.
 String cleanBlockName(String name) => name.replaceAll(_control, ' ').trim();
 
 final _control = RegExp(
   r'[\u0000-\u001F\u007F-\u009F\u061C\u200B\u200E\u200F'
   r'\u2028-\u202E\u2060\u2066-\u2069\uFEFF]+',
 );
+
+/// What two names are compared on: neither the case nor any invisible
+/// character makes a difference.
+String blockNameKey(String name) =>
+    cleanBlockName(name).replaceAll(_invisible, '').toLowerCase();
+
+final _invisible = RegExp(r'[\p{Cf}\p{Variation_Selector}]+', unicode: true);
 
 /// Fields that speak of a lock, here or in the other documents of VerrouDNS.
 const _lockFields = {
@@ -260,7 +313,7 @@ const _lockFields = {
 
 /// Refuses an unknown field. A lock has its own message: dropped in silence,
 /// the user would believe the imported block is locked.
-void _checkFields(JsonMap json, Set<String> known) {
+void checkImportFields(JsonMap json, Set<String> known) {
   for (final key in json.keys) {
     if (_lockFields.contains(key)) {
       throw RuleViolationException.single(

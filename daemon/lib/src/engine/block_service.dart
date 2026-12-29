@@ -125,7 +125,7 @@ final class BlockService {
     EvaluationTime time,
   ) {
     final current = settle(state, time);
-    final plan = planBlockImport(current.blocks, request.bundle);
+    final plan = planBlockImport(current.blocks, request.bundle, time);
     return (
       plan.added.isEmpty
           ? current

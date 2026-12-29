@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:verroudns_core/src/errors.dart';
 import 'package:verroudns_core/src/model/block.dart';
 import 'package:verroudns_core/src/schedule/schedule.dart';
@@ -24,8 +26,15 @@ List<RuleViolation> validateBlockCount(int count) => [
 
 /// Checks the number of time ranges of a new [schedule].
 List<RuleViolation> validateRangeCount(Schedule schedule) => [
-  if (schedule is WeeklySchedule &&
-      schedule.days.values.any((r) => r.length > kMaxRangesPerDay))
+  if (schedule is WeeklySchedule)
+    ...validateDayRangeCount(
+      schedule.days.values.fold(0, (most, r) => max(most, r.length)),
+    ),
+];
+
+/// Checks the [count] of time ranges of one day.
+List<RuleViolation> validateDayRangeCount(int count) => [
+  if (count > kMaxRangesPerDay)
     const RuleViolation(
       ErrorCodes.tooManyTimeRanges,
       'Trop de plages horaires : $kMaxRangesPerDay par jour au plus.',
