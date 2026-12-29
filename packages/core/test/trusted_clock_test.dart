@@ -72,6 +72,17 @@ void main() {
       expect(c.mayBeLate, isFalse);
     });
 
+    test('once late, moving the system clock back does not undo the '
+        'sleep', () {
+      final c = clock()..recordServerTime(monday(12));
+      system.current = monday(20); // Asleep for 8 hours.
+      expect(c.mayBeLate, isTrue);
+      system.current = monday(12);
+      expect(c.mayBeLate, isTrue);
+      c.recordServerTime(monday(20));
+      expect(c.mayBeLate, isFalse);
+    });
+
     test('stores server time in UTC', () {
       final c = clock()..recordServerTime(monday(9).toLocal());
       expect(c.trustedNow!.isUtc, isTrue);

@@ -50,6 +50,9 @@ final class TrustedClock {
   /// System time of the last server time, only to notice a sleep.
   DateTime? _anchorSystem;
 
+  /// A sleep was noticed since the last server time.
+  bool _late = false;
+
   static const _sleepMargin = Duration(minutes: 1);
 
   /// Records the time given by a trusted HTTPS server (its `Date` header).
@@ -57,6 +60,7 @@ final class TrustedClock {
     _anchorTime = serverTime.toUtc();
     _anchorElapsed = _monotonic.elapsed;
     _anchorSystem = _system.now();
+    _late = false;
   }
 
   /// Whether the machine probably slept since the last server time: the
@@ -65,12 +69,13 @@ final class TrustedClock {
   ///
   /// A lock that is suspended at [trustedNow] may be in force by now: the
   /// rules must then do without trusted time. A user who moves the system
-  /// clock forward only makes them stricter.
+  /// clock forward only makes them stricter. Once noticed, it stays so until
+  /// the next server time: moving the clock back does not undo the sleep.
   bool get mayBeLate {
     final anchor = _anchorSystem;
-    if (anchor == null) return false;
+    if (anchor == null || _late) return _late;
     final real = _system.now().difference(anchor);
-    return real - (_monotonic.elapsed - _anchorElapsed) > _sleepMargin;
+    return _late = real - (_monotonic.elapsed - _anchorElapsed) > _sleepMargin;
   }
 
   /// Whether a server time was recorded since this clock was created.
