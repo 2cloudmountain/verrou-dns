@@ -153,7 +153,11 @@ Future<void> _resolver(Random r) async {
   final blocked = ['blocked.test', 'dns.google'];
   final resolver = DnsResolver(
     upstream: upstream,
-    cache: DnsCache(clock: clock, maxEntries: r.range(1, 20)),
+    cache: DnsCache(
+      clock: clock,
+      maxEntries: r.range(1, 20),
+      maxBytes: r.pick(const [100, 2000, 1 << 24]),
+    ),
     antiBypass: DomainSetFilter(['dns.google']),
     localFilter: r.chance(0.5) ? DomainSetFilter(blocked) : null,
   );
@@ -278,9 +282,9 @@ Future<void> _tcpGarbage(Random r, DnsServer server) async {
     server.port,
   );
   // Ignore what the server sends back; errors when it hangs up are fine.
-  final drained = socket.drain<void>().catchError((Object _) {});
+  final drained = socket.listen((_) {}, onError: (Object _) {});
   try {
-    switch (r.nextInt(6)) {
+    switch (r.nextInt(7)) {
       case 0: // Valid frames split at random places.
         final frames = <int>[
           for (var i = 0, n = r.range(1, 5); i < n; i++)
@@ -307,6 +311,12 @@ Future<void> _tcpGarbage(Random r, DnsServer server) async {
         socket.add(r.bytes(r.range(1, 3000)));
       case 4: // A 64 KiB frame of noise.
         socket.add([0xFF, 0xFF, ...r.bytes(65535)]);
+      case 5: // Asks a lot and never reads.
+        drained.pause();
+        final q = validQuery(r, name: 'example.com');
+        for (var i = 0; i < 2000; i++) {
+          socket.add([...u16(q.length), ...q]);
+        }
       default: // Connects and says nothing (idle timeout).
         break;
     }
@@ -318,7 +328,7 @@ Future<void> _tcpGarbage(Random r, DnsServer server) async {
     // The server may hang up first (too many connections): fine.
   } finally {
     socket.destroy();
-    await drained;
+    await drained.cancel();
   }
 }
 
