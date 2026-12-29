@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:test/test.dart';
@@ -308,4 +309,131 @@ void main() {
       throwsA(isA<SocketException>()),
     );
   });
+
+  group('a client that abuses the server:', () {
+    test('a UDP flood does not stop the timers', () async {
+      final done = ReceivePort();
+      addTearDown(done.close);
+      await Isolate.spawn(_flood, (server.port, done.sendPort));
+      final finished = Completer<void>();
+      done.listen((_) => finished.complete());
+      var ticks = 0;
+      final timer = Timer.periodic(
+        const Duration(milliseconds: 10),
+        (_) => ticks++,
+      );
+      await finished.future;
+      timer.cancel();
+      // About 150 when idle, 0 or 1 when the flood holds the engine.
+      expect(ticks, greaterThan(15));
+      await udpExchange(buildQuery('example.com', DnsType.a, id: 1));
+    });
+
+    /// Records of an answer of about 60 KB.
+    const count = 3700;
+
+    Future<DnsServer> bigAnswers(void Function() onQuery) async {
+      final big = await DnsServer.bind(
+        resolver: DnsResolver(
+          upstream: FakeUpstream(
+            (q) async =>
+                answerA(q, List.filled(count, '192.0.2.1'))
+                  ..buffer.asByteData().setUint16(6, count),
+          ),
+          cache: DnsCache(clock: FakeMonotonicClock()),
+          onQuery: (_) => onQuery(),
+        ),
+        addresses: [InternetAddress.loopbackIPv4],
+        port: 0,
+        tcpIdleTimeout: const Duration(milliseconds: 300),
+      );
+      addTearDown(big.close);
+      return big;
+    }
+
+    List<int> frames(int queries) {
+      final query = buildQuery('example.com', DnsType.a);
+      return [
+        for (var i = 0; i < queries; i++) ...[0, query.length, ...query],
+      ];
+    }
+
+    test('one that asks without reading does not fill the memory, and is '
+        'closed', () async {
+      var handled = 0;
+      final big = await bigAnswers(() => handled++);
+      final socket = await RawSocket.connect('127.0.0.1', big.port);
+      addTearDown(socket.close);
+      socket.readEventsEnabled = false;
+      const asked = 3000;
+      expect(socket.write(frames(asked)), asked * 31);
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+
+      // What the buffers of the system take, not everything (180 MB).
+      expect(handled, lessThan(asked ~/ 3));
+      final before = handled;
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(handled, before);
+    });
+
+    test('one that asks a lot and reads gets every answer', () async {
+      var handled = 0;
+      final big = await bigAnswers(() => handled++);
+      final socket = await Socket.connect('127.0.0.1', big.port);
+      socket.add(frames(300));
+      await socket.flush();
+      await socket.close();
+      final received = await socket.fold<int>(0, (n, part) => n + part.length);
+      expect(handled, 300);
+      expect(received, 300 * (2 + 12 + 17 + count * 16));
+    });
+
+    test('one byte now and then does not keep a connection', () async {
+      final socket = await Socket.connect('127.0.0.1', server.port);
+      socket.done.ignore();
+      final closed = Completer<void>();
+      socket.listen((_) {}, onDone: closed.complete, onError: (_) {});
+      final drip = Timer.periodic(const Duration(milliseconds: 100), (_) {
+        socket.add([255]);
+      });
+      addTearDown(drip.cancel);
+      await closed.future.timeout(const Duration(seconds: 3));
+      socket.destroy();
+    });
+
+    test('connections that wait for nothing make room for a new one', () async {
+      final small = await DnsServer.bind(
+        resolver: DnsResolver(
+          upstream: upstream,
+          cache: DnsCache(clock: FakeMonotonicClock()),
+        ),
+        addresses: [InternetAddress.loopbackIPv4],
+        port: 0,
+        maxTcpConnections: 3,
+      );
+      addTearDown(small.close);
+      for (var i = 0; i < 3; i++) {
+        final silent = await Socket.connect('127.0.0.1', small.port);
+        addTearDown(silent.destroy);
+      }
+      final socket = await Socket.connect('127.0.0.1', small.port);
+      addTearDown(socket.destroy);
+      socket.add(frames(1));
+      final answer = await socket.first.timeout(const Duration(seconds: 3));
+      expect(answer.length, greaterThan(12));
+    });
+  });
+}
+
+/// Sends queries to a UDP port as fast as possible for 1.5 s.
+Future<void> _flood((int, SendPort) arguments) async {
+  final (port, done) = arguments;
+  final socket = await RawDatagramSocket.bind(InternetAddress.loopbackIPv4, 0);
+  final query = buildQuery('example.com', DnsType.a);
+  final watch = Stopwatch()..start();
+  while (watch.elapsedMilliseconds < 1500) {
+    socket.send(query, InternetAddress.loopbackIPv4, port);
+  }
+  socket.close();
+  done.send(null);
 }
