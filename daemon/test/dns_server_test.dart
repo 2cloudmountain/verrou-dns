@@ -326,7 +326,25 @@ void main() {
       timer.cancel();
       // About 150 when idle, 0 or 1 when the flood holds the engine.
       expect(ticks, greaterThan(15));
-      await udpExchange(buildQuery('example.com', DnsType.a, id: 1));
+      // The first query may be lost, in a buffer still full of the flood. The
+      // server must not stay deaf.
+      final client = await RawDatagramSocket.bind('127.0.0.1', 0);
+      addTearDown(client.close);
+      final answered = Completer<void>();
+      client.listen((event) {
+        if (event == RawSocketEvent.read && !answered.isCompleted) {
+          answered.complete();
+        }
+      });
+      void ask([Timer? _]) => client.send(
+        buildQuery('example.com', DnsType.a, id: 1),
+        InternetAddress.loopbackIPv4,
+        server.port,
+      );
+      ask();
+      final again = Timer.periodic(const Duration(milliseconds: 200), ask);
+      addTearDown(again.cancel);
+      await answered.future.timeout(const Duration(seconds: 5));
     });
 
     /// Records of an answer of about 60 KB.
@@ -365,11 +383,12 @@ void main() {
       final socket = await RawSocket.connect('127.0.0.1', big.port);
       addTearDown(socket.close);
       socket.readEventsEnabled = false;
-      const asked = 3000;
+      // Less than 64 KB: Windows takes no more in one write.
+      const asked = 2000;
       expect(socket.write(frames(asked)), asked * 31);
       await Future<void>.delayed(const Duration(milliseconds: 1200));
 
-      // What the buffers of the system take, not everything (180 MB).
+      // What the buffers of the system take, not everything (120 MB).
       expect(handled, lessThan(asked ~/ 3));
       final before = handled;
       await Future<void>.delayed(const Duration(milliseconds: 200));

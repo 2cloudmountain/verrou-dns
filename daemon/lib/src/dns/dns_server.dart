@@ -365,10 +365,13 @@ final class _TcpConnection {
     _pending--;
     if (_closed) return;
     if (response != null) {
-      _outbox
-        ..add(Uint8List(2)..buffer.asByteData().setUint16(0, response.length))
-        ..add(response);
-      _unsent += 2 + response.length;
+      // The length and the message in one write (RFC 7766 §8).
+      final framed = Uint8List(2 + response.length)
+        ..[0] = response.length >> 8
+        ..[1] = response.length & 0xFF
+        ..setRange(2, 2 + response.length, response);
+      _outbox.add(framed);
+      _unsent += framed.length;
       if (!_sending) unawaited(_send());
     }
     _active();
