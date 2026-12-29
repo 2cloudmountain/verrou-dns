@@ -29,8 +29,7 @@ Future<int> exportBlocksCommand(
   }
   final file = File(target);
   try {
-    if (!force) file.createSync(exclusive: true);
-    file.writeAsStringSync(text, flush: true);
+    _write(file, text, force: force);
   } on PathExistsException {
     err.writeln('$target existe déjà : --force pour le remplacer.');
     return exitIoError;
@@ -45,6 +44,34 @@ Future<int> exportBlocksCommand(
     )
     ..writeln('Les verrous et les démarrages programmés ne sont pas exportés.');
   return 0;
+}
+
+/// Writes [text] next to [file], then renames: a failure (disk full) neither
+/// damages the previous file nor leaves half a file.
+void _write(File file, String text, {required bool force}) {
+  if (!force) {
+    // Also reserves the name.
+    file.createSync(exclusive: true);
+  } else if (file.existsSync() &&
+      file.statSync().type != FileSystemEntityType.file) {
+    // A pipe or a device: nothing to protect, and not to be replaced.
+    file.writeAsStringSync(text, flush: true);
+    return;
+  }
+  final target = force && file.existsSync()
+      ? file.resolveSymbolicLinksSync()
+      : file.path;
+  final temp = File('$target.$pid.tmp');
+  try {
+    temp
+      ..createSync(exclusive: true)
+      ..writeAsStringSync(text, flush: true)
+      ..renameSync(target);
+  } on FileSystemException {
+    if (temp.existsSync()) temp.deleteSync();
+    if (!force) file.deleteSync();
+    rethrow;
+  }
 }
 
 /// `verroudns block import <file>|- [--dry-run]`. The file is checked here

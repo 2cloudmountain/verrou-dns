@@ -535,7 +535,24 @@ void main() {
       expect((await cli(['export', target, '--force'])).$1, 0);
       expect(File(target).readAsStringSync(), contains('YouTube'));
       expect((await cli(['export', path('absent/x.json')])).$1, 74);
+      // A folder cannot be replaced; no temporary file is left anywhere.
+      Directory(path('dossier')).createSync();
+      expect((await cli(['export', path('dossier'), '--force'])).$1, 74);
+      expect(
+        h.dir.listSync().where((f) => f.path.endsWith('.$pid.tmp')),
+        isEmpty,
+      );
     });
+
+    test('export --force follows a link', () async {
+      final target = path('vrai.json');
+      File(target).writeAsStringSync('ancienne sauvegarde');
+      Link(path('lien.json')).createSync(target);
+
+      expect((await cli(['export', path('lien.json'), '--force'])).$1, 0);
+      expect(File(target).readAsStringSync(), contains('YouTube'));
+      expect(FileSystemEntity.isLinkSync(path('lien.json')), isTrue);
+    }, testOn: '!windows');
 
     test('import shows a dry run, then adds, then finds nothing new', () async {
       final target = path('in.json');
