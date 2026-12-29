@@ -257,10 +257,10 @@ final class _VpnModel {
     _auditDelayStartedAt = null;
   }
 
-  /// Adopts a stricter state after a restart without trusted time, when a
-  /// settlement happened in memory after a non-refreshing advance and had
-  /// not been persisted yet.
-  void adoptAfterRestart(
+  /// Adopts a stricter state once the trusted time is lost (restart) or may
+  /// be late (jump of the system clock), when a settlement happened in memory
+  /// after a non-refreshing advance and had not been persisted yet.
+  void adoptUnsaved(
     EngineState loaded, {
     required bool keepTrustedTime,
     required bool hadUnsavedAdvance,
@@ -604,6 +604,13 @@ final class _Model {
         );
         engine.refresh();
         await _flushRefreshSave();
+        vpn.adoptUnsaved(
+          engine.state,
+          keepTrustedTime: !h.clock.mayBeLate,
+          hadUnsavedAdvance: hadUnsavedAdvance,
+          anyLockInForce: _anyLockInForceNow(),
+          trustedNow: _ruleNow,
+        );
         hadUnsavedAdvance = false;
         log.add('system clock -> ${h.systemClock.current}');
       case 21:
@@ -1021,7 +1028,7 @@ final class _Model {
         log.add('lock of ${block.id} back after restart');
       }
     }
-    vpn.adoptAfterRestart(
+    vpn.adoptUnsaved(
       loaded,
       keepTrustedTime: keepTrustedTime,
       hadUnsavedAdvance: hadUnsavedAdvance,
