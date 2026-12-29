@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:verroudns_core/verroudns_core.dart';
+import 'package:verroudns_daemon/src/net/http_call_guard.dart';
 
 /// An [HttpTransport] that can be closed, so its owner can replace it.
 abstract interface class ClosableHttpTransport implements HttpTransport {
@@ -29,6 +29,9 @@ final class IoHttpTransport implements ClosableHttpTransport {
     connectionFactory,
   }) : _client = HttpClient()
          ..connectionTimeout = timeout
+         // Plain bodies (see [_exchange]): `HttpClient` does not notice that
+         // a compressed one stops short.
+         ..autoUncompress = false
          ..userAgent = null
          // Straight to the bootstrap IPs, never through a proxy.
          ..findProxy = ((_) => 'DIRECT') {
@@ -40,8 +43,13 @@ final class IoHttpTransport implements ClosableHttpTransport {
   final HttpClient _client;
   final Duration timeout;
 
-  /// Largest response body read (once decompressed), `null` for no limit.
+  /// Largest response body read, `null` for no limit.
   final int? maxBodyBytes;
+
+  /// Nothing to do about a stray error: no connection serves twice.
+  final _zone = HttpErrorZone((_) {});
+
+  bool _closed = false;
 
   /// A request that fails or times out is aborted: otherwise it keeps
   /// waiting for an answer that never comes, and its socket stays open for
@@ -51,47 +59,16 @@ final class IoHttpTransport implements ClosableHttpTransport {
   /// connection goes to fixed addresses, and one to `http:` would drop TLS.
   @override
   Future<HttpReply> send(HttpCall call) async {
-    var failed = false;
-    final watch = Stopwatch()..start();
-    Duration left() {
-      final rest = timeout - watch.elapsed;
-      return rest.isNegative ? Duration.zero : rest;
-    }
-
-    HttpClientRequest? request;
-    // A request opened after its timeout is aborted as soon as it exists.
-    final opening = _client.openUrl(call.method, call.url).then((opened) {
-      request = opened;
-      if (failed) opened.abort();
-      return opened;
-    });
+    if (_closed) throw TransportException('transport closed');
+    final running = AbortableHttpCall();
     try {
-      final opened = await opening.timeout(left());
-      opened.followRedirects = false;
-      call.headers.forEach(opened.headers.set);
-      final body = call.body;
-      if (body != null) {
-        final bytes = utf8.encode(body);
-        opened
-          ..contentLength = bytes.length
-          ..add(bytes);
-      }
-      final response = await opened.close().timeout(left());
-      final text = await _read(response).timeout(left());
-      final headers = <String, String>{};
-      response.headers.forEach((name, values) {
-        headers[name] = values.join(', ');
-      });
-      return HttpReply(
-        statusCode: response.statusCode,
-        headers: headers,
-        body: text,
-      );
+      return await _zone.run(() => _exchange(call, running)).timeout(timeout);
     } on Object catch (e) {
-      failed = true;
-      request?.abort();
-      opening.ignore();
+      running.abort();
       switch (e) {
+        // Closed before the request was opened.
+        case StateError(:final message) when _closed:
+          throw TransportException(message, e);
         case TimeoutException():
           throw TransportException('timeout after $timeout', e);
         case SocketException(:final message):
@@ -107,19 +84,46 @@ final class IoHttpTransport implements ClosableHttpTransport {
     }
   }
 
-  Future<String> _read(HttpClientResponse response) async {
-    final limit = maxBodyBytes;
-    if (limit == null) return await utf8.decodeStream(response);
-    final bytes = BytesBuilder(copy: false);
-    await for (final chunk in response) {
-      bytes.add(chunk);
-      if (bytes.length > limit) {
-        throw TransportException('response larger than $limit bytes');
-      }
+  Future<HttpReply> _exchange(HttpCall call, AbortableHttpCall running) async {
+    final request = await _client.openUrl(call.method, call.url);
+    running.started(request);
+    // One call per connection: these are rare, and the leftovers of an answer
+    // must not pass for the next one.
+    request
+      ..followRedirects = false
+      ..persistentConnection = false;
+    request.headers.removeAll(HttpHeaders.acceptEncodingHeader);
+    call.headers.forEach(request.headers.set);
+    final body = call.body;
+    if (body != null) {
+      final bytes = utf8.encode(body);
+      request
+        ..contentLength = bytes.length
+        ..add(bytes);
     }
-    return utf8.decode(bytes.takeBytes());
+    final response = await request.close();
+    final text = utf8.decode(
+      await running.readBody(
+        response,
+        maxBytes: maxBodyBytes,
+        tooLarge: () =>
+            TransportException('response larger than $maxBodyBytes bytes'),
+      ),
+    );
+    final headers = <String, String>{};
+    response.headers.forEach((name, values) {
+      headers[name] = values.join(', ');
+    });
+    return HttpReply(
+      statusCode: response.statusCode,
+      headers: headers,
+      body: text,
+    );
   }
 
   @override
-  void close({bool force = true}) => _client.close(force: force);
+  void close({bool force = true}) {
+    _closed = true;
+    _client.close(force: force);
+  }
 }
