@@ -190,6 +190,104 @@ void main() {
       await silent.expectAllClosed();
     });
 
+    group('queries that never get an answer', () {
+      late int stuck;
+      bool isStuck(Uint8List body) =>
+          DnsQuery.parse(body).question.name.startsWith('stuck');
+
+      setUp(() {
+        stuck = 0;
+        server.handler = (socket, body) async {
+          if (isStuck(body)) {
+            stuck++;
+          } else {
+            socket.add(_ok(answerA(body, ['192.0.2.53'])));
+          }
+        };
+      });
+
+      /// Sends [count] of them, and waits until the server has them.
+      Future<List<Future<void>>> block(DohUpstream upstream, int count) async {
+        final expected = stuck + count;
+        final calls = [
+          for (var i = 0; i < count; i++)
+            expectLater(
+              upstream.exchange(buildQuery('stuck$i.example', DnsType.a)),
+              fails,
+            ),
+        ];
+        for (var i = 0; i < 300 && stuck < expected; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(stuck, expected);
+        return calls;
+      }
+
+      test('do not hold the next ones once the network changed', () async {
+        final upstream = upstreamTo(server);
+        final blocked = await block(upstream, 32);
+        // One already waiting for its turn, one sent afterwards.
+        final watch = Stopwatch()..start();
+        final waiting = upstream.exchange(query);
+        await pumpEventQueue();
+        upstream.resetConnections();
+        expect(readAddresses(await waiting), hasLength(1));
+        expect(readAddresses(await upstream.exchange(query)), hasLength(1));
+        // Not the 5 s of the blocked ones.
+        expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+        upstream.close();
+        await Future.wait(blocked);
+      });
+
+      test('never hold more than 128 connections, whatever the number of '
+          'network changes', () async {
+        final upstream = upstreamTo(server);
+        final blocked = <Future<void>>[];
+        for (var i = 0; i < 4; i++) {
+          blocked.addAll(await block(upstream, 32));
+          upstream.resetConnections();
+        }
+        final waiting = expectLater(upstream.exchange(query), fails);
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        expect(server.accepted, 128);
+        upstream.close();
+        await Future.wait([...blocked, waiting]);
+        await server.expectAllClosed();
+      });
+    });
+
+    for (final (name, answer) in [
+      ('refused', 'HTTP/1.1 500 Error\r\ncontent-length: 0\r\n\r\n'),
+      ('cut', null),
+    ]) {
+      test('$name queries give their turn back: the next one is '
+          'answered', () async {
+        var failing = true;
+        server.handler = (socket, body) async {
+          if (!failing) {
+            socket.add(_ok(answerA(body, ['192.0.2.53'])));
+          } else if (answer == null) {
+            socket.destroy();
+          } else {
+            socket.add(ascii.encode(answer));
+          }
+        };
+        final upstream = upstreamTo(server);
+        // More than the calls allowed at once, on one client (32) and in all
+        // (128).
+        for (var round = 0; round < 5; round++) {
+          await Future.wait([
+            for (var i = 0; i < 40; i++)
+              expectLater(upstream.exchange(query), fails),
+          ]);
+        }
+        failing = false;
+        final watch = Stopwatch()..start();
+        expect(readAddresses(await upstream.exchange(query)), hasLength(1));
+        expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+      });
+    }
+
     test('close leaves no timer', () async {
       final timers = <Timer>[];
       await runZoned(

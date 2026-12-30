@@ -30,6 +30,7 @@ final class DohUpstream implements ReconnectingUpstream {
          debugLog: debugLog,
        ) {
     _client = _newClient();
+    _turns.use(_client);
   }
 
   static const _mediaType = 'application/dns-message';
@@ -39,16 +40,22 @@ final class DohUpstream implements ReconnectingUpstream {
   /// Same margin as `TrustedClock`.
   static const _maxAnswerSleep = Duration(minutes: 1);
 
-  /// HTTP/1.1 carries one query per connection. The next ones wait inside
-  /// their own timeout, so a few names slow to resolve must not hold them all.
-  static const _maxConnections = 32;
+  /// Calls at once on one client: HTTP/1.1 carries one query per connection.
+  /// The next ones wait inside their own timeout, so a few names slow to
+  /// resolve must not hold them all.
+  static const _maxCallsPerClient = 32;
+
+  /// Calls at once in all, those of the replaced clients included: each one
+  /// may hold a socket.
+  static const _maxCalls = 128;
 
   /// Too little time to open a connection and get an answer.
   static const _leastUseful = Duration(milliseconds: 100);
 
   /// Not the queue of `HttpClient`: a call that gave up would stay in it, and
   /// later open a connection for nothing. An outage made hundreds of them.
-  final _turns = _Turns(_maxConnections);
+  final _turns = _Turns(perClient: _maxCallsPerClient, total: _maxCalls);
+
   static DateTime _systemNow() => const RealSystemClock().now();
 
   final DohEndpoint endpoint;
@@ -92,7 +99,8 @@ final class DohUpstream implements ReconnectingUpstream {
     ..findProxy = ((_) => 'DIRECT')
     ..connectionTimeout = timeout
     ..idleTimeout = _idleTimeout
-    ..maxConnectionsPerHost = _maxConnections
+    // Never reached: [_turns] sets the limits.
+    ..maxConnectionsPerHost = _maxCalls
     ..connectionFactory = connector.call;
 
   @override
@@ -112,8 +120,9 @@ final class DohUpstream implements ReconnectingUpstream {
     }
     _dropConnectionsAfterSleep();
     final elapsed = Stopwatch()..start();
+    final _Turn turn;
     try {
-      await _turns.take(timeout);
+      turn = await _turns.take(timeout);
     } on TimeoutException catch (e) {
       debugLog?.call('${endpoint.url.host}: timeout after $timeout (waiting)');
       throw UpstreamException('$label: timeout after $timeout', e);
@@ -122,26 +131,27 @@ final class DohUpstream implements ReconnectingUpstream {
       if (timeout - elapsed.elapsed < _leastUseful) {
         throw UpstreamException('$label: timeout after $timeout');
       }
-      return await _tryTwice(query, question, elapsed);
+      return await _tryTwice(query, question, turn, elapsed);
     } finally {
-      _turns.release();
+      _turns.release(turn);
     }
   }
 
   Future<Uint8List> _tryTwice(
     Uint8List query,
     DnsQuestion question,
+    _Turn turn,
     Stopwatch elapsed,
   ) async {
     if (_closed) throw UpstreamException('$label: closed');
     try {
-      return await _attempt(query, question, timeout - elapsed.elapsed);
+      return await _attempt(query, question, turn, timeout - elapsed.elapsed);
     } on _TransportFailure catch (first) {
       final left = timeout - elapsed.elapsed;
       if (_closed || left <= Duration.zero) throw first.upstream;
       debugLog?.call('${endpoint.url.host}: retrying on a new connection');
       try {
-        return await _attempt(query, question, left);
+        return await _attempt(query, question, turn, left);
       } on _TransportFailure catch (second) {
         throw second.upstream;
       }
@@ -154,9 +164,11 @@ final class DohUpstream implements ReconnectingUpstream {
   Future<Uint8List> _attempt(
     Uint8List query,
     DnsQuestion question,
+    _Turn turn,
     Duration budget,
   ) async {
     final client = _client;
+    turn.moveTo(client);
     final call = AbortableHttpCall();
     try {
       return await client.zone
@@ -214,6 +226,8 @@ final class DohUpstream implements ReconnectingUpstream {
       _retired.remove(failed);
       failed.http.close(force: true);
     });
+    // The queries waiting behind stuck calls leave at once on the new client.
+    _turns.use(_client);
   }
 
   Future<Uint8List> _exchange(
@@ -223,7 +237,6 @@ final class DohUpstream implements ReconnectingUpstream {
     AbortableHttpCall call,
   ) async {
     final sentAt = now();
-    final elapsed = Stopwatch()..start();
     final request = await client.postUrl(endpoint.url);
     call.started(request);
     // A redirect would leave the known addresses, or even TLS, and bring back
@@ -241,11 +254,12 @@ final class DohUpstream implements ReconnectingUpstream {
 
     final date = response.headers.value(HttpHeaders.dateHeader);
     final serverTime = date == null ? null : parseHttpDate(date);
-    // The machine may have slept with the answer on its way (the monotonic
-    // clock stops meanwhile on macOS): its time is then long past, and must
-    // not pass for the present one.
-    final asleep = now().difference(sentAt) - elapsed.elapsed;
-    if (serverTime != null && asleep.abs() < _maxAnswerSleep) {
+    // The machine may have slept with the answer on its way: its time is then
+    // long past, and must not pass for the present one. Only the system clock
+    // tells on every system: the monotonic one stops meanwhile on macOS, not
+    // on Windows. A call never lasts that long otherwise (see [timeout]).
+    final took = now().difference(sentAt);
+    if (serverTime != null && took.abs() < _maxAnswerSleep) {
       onServerTime?.call(serverTime);
     }
 
@@ -291,6 +305,7 @@ final class DohUpstream implements ReconnectingUpstream {
   @override
   void close() {
     _closed = true;
+    _turns.close();
     _client.http.close(force: true);
     for (final MapEntry(key: client, value: timer) in _retired.entries) {
       timer.cancel();
@@ -300,39 +315,83 @@ final class DohUpstream implements ReconnectingUpstream {
   }
 }
 
-/// At most so many calls at once, first come, first served. One that waits too
-/// long leaves the queue.
+/// At most [perClient] calls at once on the client in use, and [total] with
+/// those still running on the previous ones. First come, first served; one
+/// that waits too long leaves the queue.
 final class _Turns {
-  _Turns(this._free);
+  _Turns({required this.perClient, required this.total});
 
-  int _free;
-  final _waiting = <Completer<void>>{};
+  final int perClient;
+  final int total;
+
+  late _Client _client;
+
+  /// Changes the client in use: a new one has all its turns free.
+  void use(_Client client) {
+    _client = client;
+    _serve();
+  }
+
+  int _running = 0;
+  bool _closed = false;
+  final _waiting = <Completer<_Turn>>{};
+
+  bool get _free => _closed || (_running < total && _client.calls < perClient);
 
   /// Waits for a turn, to give back with [release]. Throws a
   /// [TimeoutException], without a turn, after [limit].
-  Future<void> take(Duration limit) async {
-    if (_free > 0) {
-      _free--;
-      return;
-    }
-    final turn = Completer<void>();
+  Future<_Turn> take(Duration limit) async {
+    if (_free) return _give();
+    final turn = Completer<_Turn>();
     _waiting.add(turn);
     try {
-      await turn.future.timeout(limit);
+      return await turn.future.timeout(limit);
     } on TimeoutException {
       _waiting.remove(turn);
       rethrow;
     }
   }
 
-  void release() {
-    final next = _waiting.firstOrNull;
-    if (next == null) {
-      _free++;
-    } else {
+  void release(_Turn turn) {
+    _running--;
+    turn._client.calls--;
+    _serve();
+  }
+
+  /// Nobody waits any more: the calls find the upstream closed.
+  void close() {
+    _closed = true;
+    _serve();
+  }
+
+  _Turn _give() {
+    _running++;
+    return _Turn(_client);
+  }
+
+  void _serve() {
+    while (_waiting.isNotEmpty && _free) {
+      final next = _waiting.first;
       _waiting.remove(next);
-      next.complete();
+      next.complete(_give());
     }
+  }
+}
+
+/// The right to run one call, counted on the client that runs it.
+final class _Turn {
+  _Turn(this._client) {
+    _client.calls++;
+  }
+
+  _Client _client;
+
+  /// The call goes on with [client], replaced meanwhile or after a failure.
+  /// It does not wait again, even if [client] is full.
+  void moveTo(_Client client) {
+    _client.calls--;
+    _client = client;
+    _client.calls++;
   }
 }
 
@@ -342,6 +401,9 @@ final class _Client {
 
   final HttpClient http;
   final HttpErrorZone zone;
+
+  /// Calls running on it.
+  int calls = 0;
 }
 
 /// The connection no longer pairs answers with queries: worth one retry on a
