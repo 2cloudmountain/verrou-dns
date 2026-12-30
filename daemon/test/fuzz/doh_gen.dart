@@ -179,8 +179,9 @@ final class WireGen {
   }
 
   /// A correct answer to [query], with the variety a real server may show.
-  WireReply clean(Uint8List query) {
-    final body = validResponse(r, query);
+  /// [rcode]: random when `null`.
+  WireReply clean(Uint8List query, {int? rcode}) {
+    final body = validResponse(r, query, rcode: rcode);
     final date = switch (r.nextInt(4)) {
       0 => null,
       1 => brokenDate(r),

@@ -637,11 +637,14 @@ Future<void> _outages(Random r) => _guarded((watch) async {
       localFilter: DomainSetFilter(['blocked.test']),
     ),
   );
+  // Always NOERROR: a SERVFAIL then means that no answer got through.
   for (final server in servers) {
-    server.fallback = gen.clean;
+    server.fallback = (query) => gen.clean(query, rcode: DnsRcode.noError);
   }
+  bool succeeded(DnsResponseInfo info) => info.rcode == DnsRcode.noError;
   try {
     var next = 0;
+    var poisoned = false;
     for (var phase = 0, phases = r.range(2, 6); phase < phases; phase++) {
       for (final server in servers) {
         server.down = r.chance(0.4);
@@ -661,11 +664,12 @@ Future<void> _outages(Random r) => _guarded((watch) async {
         if (!r.chance(0.25)) continue;
         plannedBad.add(i);
         for (final server in servers) {
-          server.plan('q${next + i}.fuzz.test', [
-            gen.bad(queries[i], freezes: false),
-          ]);
+          final reply = gen.bad(queries[i], freezes: false);
+          server.plan('q${next + i}.fuzz.test', [reply]);
+          if (reply.effect == WireEffect.poison) poisoned = true;
         }
       }
+      final oneIsUp = servers.any((server) => !server.down);
       next += count;
       final answers = await Future.wait([
         for (final query in queries)
@@ -682,6 +686,14 @@ Future<void> _outages(Random r) => _guarded((watch) async {
         }
         final info = DnsResponseInfo.parse(answer);
         if (info.question != asked.question) fuzzFail('answer to another');
+        // One server is enough, and the failures of the other queries must
+        // not spread.
+        if (oneIsUp &&
+            !poisoned &&
+            !plannedBad.contains(i) &&
+            !succeeded(info)) {
+          fuzzFail('rcode ${info.rcode} with a server up');
+        }
         // With both down (new connections only: the pool may still work),
         // no invented record: every record comes from a server.
         if (info.answerCount > 0 &&
@@ -702,19 +714,16 @@ Future<void> _outages(Random r) => _guarded((watch) async {
     var failures = 0;
     for (var i = 0; i < 4; i++) {
       final query = buildQuery('back$i.fuzz.test', DnsType.a);
-      final before = servers.map((server) => server.sent.length).toList();
       final answer = await watch.client(
         () => resolver.resolve(query, DnsTransport.tcp),
       );
-      final asked = [
-        for (var j = 0; j < 2; j++) servers[j].sent.length > before[j],
-      ];
-      if (!asked.contains(true)) failures++;
-      if (DnsResponseInfo.parse(answer!).question.name != 'back$i.fuzz.test') {
+      final info = DnsResponseInfo.parse(answer!);
+      if (info.question.name != 'back$i.fuzz.test') {
         fuzzFail('answer to another question');
       }
+      if (!succeeded(info)) failures++;
     }
-    if (failures > 1) fuzzFail('$failures of 4 queries not sent once back');
+    if (failures > 1) fuzzFail('$failures of 4 queries failed once back');
   } finally {
     watch.client(resolver.upstream.close);
   }
