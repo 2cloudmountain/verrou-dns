@@ -77,6 +77,7 @@ final class DnsQuery {
     required this.questionEnd,
     required this.recursionDesired,
     required this.checkingDisabled,
+    required this.hasEdns,
     required this.dnssecOk,
     required this.udpPayloadSize,
   });
@@ -109,6 +110,7 @@ final class DnsQuery {
     final klass = reader.u16(afterName + 2);
     final questionEnd = afterName + 4;
 
+    var hasEdns = false;
     var dnssecOk = false;
     var udpPayloadSize = dnsClassicUdpSize;
     var offset = questionEnd;
@@ -117,6 +119,7 @@ final class DnsQuery {
       final record = reader.record(offset);
       if (record.type == DnsType.opt && i >= anCount + nsCount) {
         // OPT: CLASS holds the UDP payload size, TTL the extended flags.
+        hasEdns = true;
         udpPayloadSize = record.klass < dnsClassicUdpSize
             ? dnsClassicUdpSize
             : record.klass;
@@ -126,17 +129,23 @@ final class DnsQuery {
     }
 
     return DnsQuery._(
-      bytes: bytes,
+      // Without what follows the last record: a server may refuse the query
+      // for it, and would then pass for unreachable.
+      bytes: offset == bytes.length
+          ? bytes
+          : Uint8List.sublistView(bytes, 0, offset),
       id: id,
       question: DnsQuestion(name: name, type: type, klass: klass),
       questionEnd: questionEnd,
       recursionDesired: flags & 0x0100 != 0,
       checkingDisabled: flags & 0x0010 != 0,
+      hasEdns: hasEdns,
       dnssecOk: dnssecOk,
       udpPayloadSize: udpPayloadSize,
     );
   }
 
+  /// The message, up to its last record.
   final Uint8List bytes;
   final int id;
   final DnsQuestion question;
@@ -145,6 +154,9 @@ final class DnsQuery {
   final int questionEnd;
   final bool recursionDesired;
   final bool checkingDisabled;
+
+  /// Whether the query has an OPT record: only then may the answer have one.
+  final bool hasEdns;
   final bool dnssecOk;
 
   /// UDP payload size announced by the client (EDNS), at least 512.

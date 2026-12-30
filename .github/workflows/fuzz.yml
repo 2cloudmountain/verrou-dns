@@ -1,6 +1,6 @@
 # Long robustness runner (daemon/tool/fuzz.dart): random inputs and action
-# sequences against the DNS server, the local API, the engine model, the
-# challenge and the state files. Touches nothing on the system (fakes,
+# sequences against the DNS server, the DoH client, the local API, the engine
+# model, the challenge and the state files. Touches nothing on the system (fakes,
 # temporary folders, 127.0.0.1 high ports), so a Linux runner is enough.
 # A failure prints the target and the case seed: replay it locally with
 #   dart run tool/fuzz.dart --target <target> --case <seed>

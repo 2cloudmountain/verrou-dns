@@ -32,11 +32,13 @@ final class WebSocketEventsConnection implements EngineEventsConnection {
   WebSocketEventsConnection(
     this._credentials, {
     this.maxRetryDelay = const Duration(seconds: 5),
+    this.connectTimeout = const Duration(seconds: 10),
     void Function(String message)? log,
   }) : _log = log ?? ((_) {});
 
   final CredentialsSource _credentials;
   final Duration maxRetryDelay;
+  final Duration connectTimeout;
   final void Function(String message) _log;
 
   /// Never through a proxy from HTTP_PROXY: it would see the token.
@@ -75,15 +77,17 @@ final class WebSocketEventsConnection implements EngineEventsConnection {
 
   Future<void> _connect() async {
     if (_closed) return;
+    Future<WebSocket>? opening;
     try {
       final credentials = _credentials.read();
-      final socket = await WebSocket.connect(
+      opening = WebSocket.connect(
         'ws://127.0.0.1:${credentials.port}$kEventsPath',
         headers: {
           HttpHeaders.authorizationHeader: 'Bearer ${credentials.token}',
         },
         customClient: _http,
-      ).timeout(const Duration(seconds: 10));
+      );
+      final socket = await opening.timeout(connectTimeout);
       if (_closed) {
         await socket.close();
         return;
@@ -99,6 +103,8 @@ final class WebSocketEventsConnection implements EngineEventsConnection {
       );
     } on Object catch (e) {
       _log('WebSocket : connexion impossible ($e)');
+      // Open after all, but too late: nobody would ever close it.
+      opening?.then((socket) => socket.close()).ignore();
       _scheduleRetry();
     }
   }

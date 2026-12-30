@@ -167,6 +167,62 @@ void main() {
     expect((cloudflare.closed, google.closed), (true, true));
     expect(ask(), throwsA(isA<UpstreamException>()));
   });
+
+  test('a failure on the old network does not leave the preferred server '
+      'that answers on the new one', () async {
+    final stuck = Completer<void>();
+    cloudflare
+      ..up = false
+      ..gate = stuck;
+    final old = ask();
+    await pumpEventQueue();
+
+    upstream.resetConnections();
+    cloudflare
+      ..up = true
+      ..gate = null;
+    await ask();
+    cloudflare.up = false;
+    stuck.complete();
+    await old;
+
+    expect(upstream.label, 'Cloudflare');
+    expect(logs, isEmpty);
+  });
+
+  test('does not say that no server answers while one does', () async {
+    final stuck = Completer<void>();
+    google.up = false;
+    cloudflare
+      ..gate = stuck
+      ..up = false;
+    final failing = expectLater(ask(), throwsA(isA<UpstreamException>()));
+    await pumpEventQueue();
+    cloudflare
+      ..gate = null
+      ..up = true;
+    await ask();
+    cloudflare.up = false;
+    stuck.complete();
+    await failing;
+
+    expect(logs, isEmpty);
+  });
+
+  test('an unexpected error of a probe does not escape', () async {
+    var calls = 0;
+    final broken = FakeUpstream((_) async {
+      if (calls++ == 0) throw UpstreamException('down');
+      throw StateError('unexpected');
+    }, label: 'Broken');
+    upstream = FailoverUpstream([broken, google], clock: clock);
+    await ask();
+    clock.advance(const Duration(seconds: 30));
+    await ask();
+    await pumpEventQueue();
+    expect(calls, 2);
+    expect(upstream.label, 'Google');
+  });
 }
 
 final class _Server implements DnsUpstream {

@@ -152,8 +152,10 @@ final class HttpVerrouApi implements VerrouApi {
     );
     final int status;
     final String text;
+    Future<HttpClientRequest>? opening;
     try {
-      final request = await _http.openUrl(method, url).timeout(timeout);
+      opening = _http.openUrl(method, url);
+      final request = await opening.timeout(timeout);
       request.headers.set(
         HttpHeaders.authorizationHeader,
         'Bearer ${credentials.token}',
@@ -167,8 +169,15 @@ final class HttpVerrouApi implements VerrouApi {
       }
       final response = await request.close().timeout(timeout);
       status = response.statusCode;
-      text = await utf8.decodeStream(response).timeout(timeout);
+      // The inner timeout cancels the stream, which closes the connection;
+      // the outer one bounds the whole body.
+      text = await utf8
+          .decodeStream(response.timeout(timeout))
+          .timeout(timeout);
     } on Object catch (e) {
+      // Otherwise the request goes on waiting and keeps its socket, one more
+      // at every refresh while the engine does not answer.
+      opening?.then((request) => request.abort()).ignore();
       throw ApiException(
         0,
         ApiError(

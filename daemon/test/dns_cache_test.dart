@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:test/test.dart';
 import 'package:verroudns_daemon/verroudns_daemon.dart';
 
@@ -104,5 +106,68 @@ void main() {
     storeA('example.com');
     cache.clear();
     expect(cache.lookup(DnsQuery.parse(buildQuery('example.com', 1))), isNull);
+  });
+
+  test('keeps at most maxBytes of answers, the last used ones', () {
+    cache = DnsCache(clock: clock, maxBytes: 1000);
+    storeA('a.example');
+    final size = cache.bytes;
+    final fit = 1000 ~/ size;
+    for (var i = 0; i < fit * 3; i++) {
+      storeA('${String.fromCharCode(0x61 + i % 26)}.example');
+      expect(cache.bytes, lessThanOrEqualTo(1000));
+    }
+    expect(cache.length, fit);
+    expect(cache.bytes, fit * size);
+    cache.clear();
+    expect(cache.bytes, 0);
+  });
+
+  test('an answer larger than maxBytes is not kept', () {
+    cache = DnsCache(clock: clock, maxBytes: 20);
+    storeA('a.example');
+    expect((cache.length, cache.bytes), (0, 0));
+  });
+
+  test('keys on the presence of EDNS and on the RD flag', () {
+    storeA('example.com');
+    final plain = buildQuery('example.com', DnsType.a);
+    expect(cache.lookup(DnsQuery.parse(withOpt(plain))), isNull);
+    final notRecursive = Uint8List.fromList(plain)..[2] = 0;
+    expect(cache.lookup(DnsQuery.parse(notRecursive)), isNull);
+    expect(cache.lookup(DnsQuery.parse(plain)), isNotNull);
+  });
+
+  test('a negative answer reached through a CNAME expires with the first of '
+      'the two', () {
+    // CNAME (5 s) in the answer, SOA (300 s) in the authority section.
+    Uint8List nxThroughCname({required int cnameTtl, required int minimum}) {
+      final negative = nxDomainWithSoa(
+        buildQuery('example.com', DnsType.a),
+        soaTtl: 300,
+        minimum: minimum,
+      );
+      final end = DnsResponseInfo.parse(negative).questionEnd;
+      final cname = [0xC0, 12, 0, 5, 0, 1, 0, 0, 0, cnameTtl, 0, 1, 0];
+      return Uint8List.fromList([
+        ...negative.sublist(0, end),
+        ...cname,
+        ...negative.sublist(end),
+      ])..[7] = 1;
+    }
+
+    final query = DnsQuery.parse(buildQuery('example.com', DnsType.a));
+    for (final rcode in [DnsRcode.nxDomain, DnsRcode.noError]) {
+      for (final (cname, minimum) in [(5, 300), (200, 5)]) {
+        final response = nxThroughCname(cnameTtl: cname, minimum: minimum);
+        response[3] = 0x80 | rcode;
+        cache
+          ..clear()
+          ..store(query, response, DnsResponseInfo.parse(response));
+        expect(cache.lookup(query), isNotNull);
+        clock.advance(const Duration(seconds: 5));
+        expect(cache.lookup(query), isNull, reason: '$rcode $cname $minimum');
+      }
+    }
   });
 }

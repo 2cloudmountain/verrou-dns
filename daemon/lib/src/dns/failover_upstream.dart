@@ -49,6 +49,13 @@ final class FailoverUpstream implements ReconnectingUpstream {
   /// When a preferred server last failed (`null`: try it at once).
   Duration? _lastRetry;
   bool _probing = false;
+
+  /// Bumped by [resetConnections]: a failure on the old network says nothing
+  /// about the new one.
+  int _network = 0;
+
+  /// Answers received so far.
+  int _answers = 0;
   bool _allFailed = false;
   bool _closed = false;
 
@@ -60,6 +67,8 @@ final class FailoverUpstream implements ReconnectingUpstream {
   Future<Uint8List> exchange(Uint8List query) async {
     _probePreferred();
     final first = _current;
+    final network = _network;
+    final answers = _answers;
     final order = [
       first,
       for (var i = 0; i < servers.length; i++)
@@ -70,14 +79,15 @@ final class FailoverUpstream implements ReconnectingUpstream {
       if (_closed) break;
       try {
         final response = await servers[index].exchange(query);
-        _answered(index, asked: first);
+        _answered(index, asked: first, sameNetwork: network == _network);
         return response;
       } on UpstreamException catch (e) {
         errors.add(e.message);
       }
     }
     if (_closed) throw UpstreamException('$label: closed');
-    if (!_allFailed) {
+    // Not if another query was answered meanwhile.
+    if (!_allFailed && answers == _answers) {
       _allFailed = true;
       log?.call('Aucun serveur DNS ne répond : ${errors.join(' ; ')}.');
     }
@@ -85,8 +95,9 @@ final class FailoverUpstream implements ReconnectingUpstream {
   }
 
   /// [index] answered a query first sent to [asked].
-  void _answered(int index, {required int asked}) {
+  void _answered(int index, {required int asked, required bool sameNetwork}) {
     if (_closed) return;
+    _answers++;
     if (_allFailed) {
       _allFailed = false;
       log?.call(
@@ -95,7 +106,7 @@ final class FailoverUpstream implements ReconnectingUpstream {
     }
     // Only a better server, or the replacement of the one that just failed:
     // a slow answer of a server left meanwhile must not bring it back.
-    final failedOver = index != asked && asked == _current;
+    final failedOver = index != asked && asked == _current && sameNetwork;
     if (index < _current || failedOver) _use(index);
   }
 
@@ -128,8 +139,9 @@ final class FailoverUpstream implements ReconnectingUpstream {
         await servers[i].exchange(buildQuery(probeHost, DnsType.a));
         if (!_closed && i < _current) _use(i);
         return;
-      } on UpstreamException {
-        // Still down: tried again after [retryInterval].
+      } on Object {
+        // Still down: tried again after [retryInterval]. Nobody waits for
+        // this probe: any other error would end the process.
       }
     }
   }
@@ -138,6 +150,7 @@ final class FailoverUpstream implements ReconnectingUpstream {
   @override
   void resetConnections() {
     _lastRetry = null;
+    _network++;
     for (final server in servers) {
       if (server is ReconnectingUpstream) server.resetConnections();
     }
