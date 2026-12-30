@@ -72,10 +72,26 @@ final class NativeBlockFiles implements BlockFiles {
             'la liste.',
           );
         }
-        // UTF-8, the default.
-        await file.writeAsString(content, flush: true);
+        await _replace(file, content);
         return file.path;
       });
+
+  /// Writes [content] (UTF-8) next to [file], then renames: a failure (disk
+  /// full) never damages the previous export, maybe the only one.
+  static Future<void> _replace(File file, String content) async {
+    // Through a link, not over it.
+    final target = file.existsSync()
+        ? await file.resolveSymbolicLinks()
+        : file.path;
+    final temp = File('$target.$pid.tmp');
+    try {
+      await temp.writeAsString(content, flush: true);
+      await temp.rename(target);
+    } on FileSystemException {
+      if (temp.existsSync()) await temp.delete();
+      rethrow;
+    }
+  }
 
   /// The panel of Windows does not add the extension to a typed name, and the
   /// file would then be missing from the panel of the import.

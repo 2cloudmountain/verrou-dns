@@ -525,6 +525,30 @@ void main() {
       expect(File(path('a.json')).readAsStringSync(), '1');
     });
 
+    test('a failure keeps the previous file and leaves nothing else', () async {
+      final target = File(path('a.json'))..writeAsStringSync('old');
+      // The write fails half way, as on a full disk.
+      await IOOverrides.runWithIOOverrides(() async {
+        await expectLater(
+          saving('a.json').save('x.json', 'new'),
+          fails('Disque plein'),
+        );
+      }, _FullDisk());
+
+      expect(target.readAsStringSync(), 'old');
+      expect(directory.listSync(), hasLength(1));
+    });
+
+    test('replaces a file, through a link too', () async {
+      File(path('real.json')).writeAsStringSync('old');
+      Link(path('a.json')).createSync(path('real.json'));
+      await saving('a.json').save('x.json', 'new');
+
+      expect(File(path('real.json')).readAsStringSync(), 'new');
+      expect(FileSystemEntity.isLinkSync(path('a.json')), isTrue);
+      expect(directory.listSync(), hasLength(2));
+    }, skip: Platform.isWindows ? 'links need rights there' : false);
+
     test('a cancelled panel gives null', () async {
       final files = NativeBlockFiles(
         pickFile: () async => null,
@@ -567,4 +591,39 @@ void main() {
       );
     });
   });
+}
+
+/// Files whose writes stop half way.
+final class _FullDisk extends IOOverrides {
+  @override
+  File createFile(String path) => _FullDiskFile(super.createFile(path));
+}
+
+final class _FullDiskFile extends Fake implements File {
+  _FullDiskFile(this._file);
+
+  final File _file;
+
+  @override
+  String get path => _file.path;
+
+  @override
+  bool existsSync() => _file.existsSync();
+
+  @override
+  Future<String> resolveSymbolicLinks() => _file.resolveSymbolicLinks();
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) => _file.delete();
+
+  @override
+  Future<File> writeAsString(
+    String contents, {
+    FileMode mode = FileMode.write,
+    Encoding encoding = utf8,
+    bool flush = false,
+  }) async {
+    await _file.writeAsString(contents.substring(0, 1));
+    throw FileSystemException('Disque plein', path);
+  }
 }
