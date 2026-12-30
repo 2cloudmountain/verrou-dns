@@ -361,6 +361,19 @@ void main() {
       );
     });
 
+    test('25000 domains in one file, those in common included', () {
+      final same = domains(0, kMaxDistinctDomains);
+      List<ExportedBlock> blocks(int count) => [
+        for (var i = 0; i < count; i++) imported('B$i', domains: same),
+      ];
+
+      expect(plan([], blocks(5)).added, hasLength(5));
+      expect(
+        () => plan([], [...blocks(5), imported('One more')]),
+        refused(ErrorCodes.tooManyDomains, '25001'),
+      );
+    });
+
     test('200 blocks in all, and in one file', () {
       final before = [
         for (var i = 0; i < kMaxBlocks - 1; i++) existing('B$i', id: 'b$i'),

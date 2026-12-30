@@ -10,6 +10,10 @@ import 'package:verroudns_core/src/schedule/schedule.dart';
 /// Most distinct domains in all blocks.
 const int kMaxDistinctDomains = 5000;
 
+/// Most domains in one import, each block counted apart: the work grows with
+/// this count, even when all the blocks hold the same domains.
+const int kMaxImportedDomains = 5 * kMaxDistinctDomains;
+
 /// Most blocks, and most time ranges in one day of a schedule: they are all
 /// evaluated at every tick, on the thread that answers the DNS.
 const int kMaxBlocks = 200;
@@ -52,6 +56,16 @@ List<RuleViolation> validateDomainCount(Iterable<Block> blocks) {
       ),
   ];
 }
+
+/// Checks the [count] of domains of an import, those in common included.
+List<RuleViolation> validateImportedDomainCount(int count) => [
+  if (count > kMaxImportedDomains)
+    RuleViolation(
+      ErrorCodes.tooManyDomains,
+      'Trop de domaines dans l’ensemble des blocs : $count, '
+      '$kMaxImportedDomains au plus.',
+    ),
+];
 
 /// An id derived from [name] (`[a-z0-9-]`), made unique among [taken] with a
 /// suffix.

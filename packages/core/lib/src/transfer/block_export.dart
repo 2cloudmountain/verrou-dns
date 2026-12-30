@@ -58,7 +58,13 @@ final class ExportedBlock {
   );
 
   /// Reads a block of the file. [index] is its place, for the messages.
-  factory ExportedBlock.fromJson(Object? json, {int index = 0}) {
+  /// Without [limited], the limits of an import are not checked (see
+  /// [BlockExportBundle.fromEngine]).
+  factory ExportedBlock.fromJson(
+    Object? json, {
+    int index = 0,
+    bool limited = true,
+  }) {
     final place = 'Bloc n° ${index + 1}';
     final (map, name) = _located(place, () {
       final map = asJsonMap(json, 'block');
@@ -67,11 +73,13 @@ final class ExportedBlock {
     });
     return _located('$place (« $name »)', () {
       final domains = readField<List<Object?>>(map, 'domains');
-      if (domains.length > kMaxDistinctDomains) throw _tooManyDomains();
+      if (limited && domains.length > kMaxDistinctDomains) {
+        throw _tooManyDomains();
+      }
       return ExportedBlock(
         name: name,
         domains: readList<String>(map, 'domains'),
-        schedule: _readSchedule(map['schedule']),
+        schedule: _readSchedule(map['schedule'], limited: limited),
         enabled: readField<bool>(map, 'enabled'),
       );
     });
@@ -121,7 +129,7 @@ final class ExportedBlock {
     return name;
   }
 
-  static Schedule _readSchedule(Object? json) {
+  static Schedule _readSchedule(Object? json, {required bool limited}) {
     final map = asJsonMap(json, 'schedule');
     checkImportFields(map, {'type', if (map['type'] == 'weekly') 'days'});
     if (map['days'] case final Map<String, Object?> days) {
@@ -129,8 +137,7 @@ final class ExportedBlock {
       // the fields of a lock, which have their own message.
       checkImportFields(days, days.keys.toSet());
       for (final ranges in days.values.whereType<List<Object?>>()) {
-        final tooMany = validateDayRangeCount(ranges.length);
-        if (tooMany.isNotEmpty) throw RuleViolationException(tooMany);
+        if (limited) _refuseAny(validateDayRangeCount(ranges.length));
         for (final range in ranges.whereType<Map<String, Object?>>()) {
           checkImportFields(range, const {'start', 'end'});
         }
@@ -149,7 +156,18 @@ final class BlockExportBundle {
   factory BlockExportBundle.fromBlocks(Iterable<Block> blocks) =>
       BlockExportBundle(blocks.map(ExportedBlock.fromBlock));
 
-  factory BlockExportBundle.fromJson(Object? json) {
+  /// Reads the bundle of a file or of an import request, within the limits
+  /// of an import.
+  factory BlockExportBundle.fromJson(Object? json) =>
+      BlockExportBundle._read(json, limited: true);
+
+  /// Reads the answer of the engine to `GET /v1/export/blocks`: as strict,
+  /// but without the limits of an import. A state made before them must stay
+  /// possible to save; [importRefusal] tells what to say about it.
+  factory BlockExportBundle.fromEngine(Object? json) =>
+      BlockExportBundle._read(json, limited: false);
+
+  factory BlockExportBundle._read(Object? json, {required bool limited}) {
     final rawBlocks = _located(null, () {
       final map = asJsonMap(json, 'export');
       if (map['format'] != format) {
@@ -172,16 +190,25 @@ final class BlockExportBundle {
       }
       checkImportFields(map, const {'format', 'schemaVersion', 'blocks'});
       final blocks = readField<List<Object?>>(map, 'blocks');
-      final tooMany = validateBlockCount(blocks.length);
-      if (tooMany.isNotEmpty) throw RuleViolationException(tooMany);
+      if (limited) {
+        _refuseAny(validateBlockCount(blocks.length));
+        // On the raw lists, duplicates included: they cost as much to read.
+        _refuseAny(
+          validateImportedDomainCount(
+            blocks.fold(0, (sum, block) => sum + _rawDomainCount(block)),
+          ),
+        );
+      }
       return blocks;
     });
     final blocks = <ExportedBlock>[];
     final distinct = SplayTreeSet<String>();
     for (final (i, raw) in rawBlocks.indexed) {
-      final block = ExportedBlock.fromJson(raw, index: i);
-      distinct.addAll(block.domains);
-      if (distinct.length > kMaxDistinctDomains) throw _tooManyDomains();
+      final block = ExportedBlock.fromJson(raw, index: i, limited: limited);
+      if (limited) {
+        distinct.addAll(block.domains);
+        if (distinct.length > kMaxDistinctDomains) throw _tooManyDomains();
+      }
       blocks.add(block);
     }
     return BlockExportBundle(blocks);
@@ -233,6 +260,18 @@ final class BlockExportBundle {
         : '${jsonEncode(json)}\n';
   }
 
+  /// Why the import would refuse the [text] of an export, in French, `null`
+  /// when it would read it. To warn when the file is made, not on the day it
+  /// is needed.
+  static String? importRefusal(String text) {
+    try {
+      BlockExportBundle.parseBytes(utf8.encode(text));
+      return null;
+    } on RuleViolationException catch (e) {
+      return e.violations.map((v) => v.message).join(' ');
+    }
+  }
+
   @override
   bool operator ==(Object other) {
     if (other is! BlockExportBundle || other.blocks.length != blocks.length) {
@@ -249,6 +288,12 @@ final class BlockExportBundle {
 
   @override
   String toString() => 'BlockExportBundle(${blocks.length} blocks)';
+
+  /// Domains listed in a raw block; an invalid one is refused later.
+  static int _rawDomainCount(Object? block) => switch (block) {
+    {'domains': final List<Object?> domains} => domains.length,
+    _ => 0,
+  };
 
   static String _decodeText(List<int> bytes) {
     final hasMark = bytes.length >= 2;
@@ -276,6 +321,10 @@ RuleViolationException importTooLarge() => RuleViolationException.single(
   ErrorCodes.invalidImportFile,
   'Export trop gros : ${kMaxImportBytes ~/ (1024 * 1024)} Mo au plus.',
 );
+
+void _refuseAny(List<RuleViolation> violations) {
+  if (violations.isNotEmpty) throw RuleViolationException(violations);
+}
 
 RuleViolationException _tooManyDomains() => RuleViolationException.single(
   ErrorCodes.tooManyDomains,

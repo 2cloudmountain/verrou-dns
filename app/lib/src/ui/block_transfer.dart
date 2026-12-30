@@ -42,6 +42,9 @@ class _ExportDialog extends ConsumerStatefulWidget {
 class _ExportDialogState extends ConsumerState<_ExportDialog> {
   /// `null` until the engine answers.
   BlockExportBundle? _bundle;
+
+  /// Why the export could not be imported back, `null` when it could.
+  String? _refusal;
   Object? _error;
 
   /// What the last action did.
@@ -57,7 +60,12 @@ class _ExportDialogState extends ConsumerState<_ExportDialog> {
   Future<void> _fetch() async {
     try {
       final bundle = await ref.read(apiProvider).exportBlocks();
-      if (mounted) setState(() => _bundle = bundle);
+      final refusal = BlockExportBundle.importRefusal(bundle.encode());
+      if (!mounted) return;
+      setState(() {
+        _bundle = bundle;
+        _refusal = refusal;
+      });
     } on Object catch (e) {
       if (mounted) setState(() => _error = e);
     }
@@ -128,6 +136,13 @@ class _ExportDialogState extends ConsumerState<_ExportDialog> {
                 'Les verrous, leurs mots de passe et les démarrages '
                 'programmés ne sont pas exportés.',
               ),
+              if (_refusal case final refusal?) ...[
+                const SizedBox(height: 12),
+                Notice(
+                  'Cet export ne pourra pas être importé tel quel. $refusal',
+                  kind: NoticeKind.warning,
+                ),
+              ],
             ],
           ],
         ),

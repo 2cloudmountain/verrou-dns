@@ -86,7 +86,7 @@ final class HttpVerrouApi implements VerrouApi {
 
   @override
   Future<BlockExportBundle> exportBlocks() =>
-      _json(BlockExportBundle.fromJson, 'GET', 'export/blocks');
+      _json(BlockExportBundle.fromEngine, 'GET', 'export/blocks');
 
   @override
   Future<BlockImportResult> importBlocks(BlockImportRequest request) => _json(

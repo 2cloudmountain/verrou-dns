@@ -165,6 +165,9 @@ BlockImportPlan planBlockImport(
   final violations = [
     // First: it bounds the work below.
     ...validateBlockCount(bundle.blocks.length),
+    ...validateImportedDomainCount(
+      bundle.blocks.fold(0, (sum, b) => sum + b.domains.length),
+    ),
     for (final (i, block) in bundle.blocks.indexed)
       for (final v in validateRangeCount(block.schedule))
         RuleViolation(

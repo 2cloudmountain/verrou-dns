@@ -114,9 +114,12 @@ void main() {
     });
 
     test('a large export is compact, to stay importable', () {
-      final domains = [for (var i = 0; i < 5000; i++) 'domain-$i.example.com'];
+      final label = 'x' * 62;
+      final domains = [
+        for (var i = 0; i < 5000; i++) 'd$i.$label.$label.example.com',
+      ];
       final bundle = BlockExportBundle([
-        for (var i = 0; i < 25; i++)
+        for (var i = 0; i < 5; i++)
           ExportedBlock(
             name: 'B$i',
             domains: domains,
@@ -126,9 +129,100 @@ void main() {
       ]);
 
       expect(
+        const JsonEncoder.withIndent('  ').convert(bundle.toJson()).length,
+        greaterThan(kMaxImportBytes * 0.9),
+      );
+      expect(
         BlockExportBundle.parseBytes(utf8.encode(bundle.encode())),
         bundle,
       );
+      expect(BlockExportBundle.importRefusal(bundle.encode()), isNull);
+    });
+
+    test('a state over the limits of an import can still be exported', () {
+      Block block(int i, {int domains = 1, int ranges = 1}) => Block(
+        id: 'b$i',
+        name: 'B$i',
+        domains: [for (var d = 0; d < domains; d++) 'd$d.b$i.com'],
+        schedule: WeeklySchedule({
+          Weekday.monday: [
+            for (var r = 0; r < ranges; r++) TimeRange(r * 10, r * 10 + 5),
+          ],
+        }),
+        enabled: true,
+      );
+
+      for (final (blocks, reason) in [
+        ([for (var i = 0; i <= kMaxBlocks; i++) block(i)], 'Trop de blocs'),
+        ([block(0, domains: kMaxDistinctDomains + 1)], 'Trop de domaines'),
+        (
+          [block(0, domains: 3000), block(1, domains: 3000)],
+          'Trop de domaines',
+        ),
+        ([block(0, ranges: kMaxRangesPerDay + 1)], 'Trop de plages'),
+      ]) {
+        final bundle = BlockExportBundle.fromBlocks(blocks);
+        final json = jsonDecode(bundle.encode());
+
+        expect(BlockExportBundle.fromEngine(json), bundle);
+        expect(
+          () => BlockExportBundle.fromJson(json),
+          throwsA(
+            isA<RuleViolationException>().having(
+              (e) => e.violations.first.message,
+              'message',
+              contains(reason),
+            ),
+          ),
+        );
+        expect(
+          BlockExportBundle.importRefusal(bundle.encode()),
+          contains(reason),
+        );
+      }
+    });
+
+    test('an export too large to be imported is said', () {
+      final label = 'x' * 60;
+      final bundle = BlockExportBundle([
+        for (var i = 0; i < 5; i++)
+          ExportedBlock(
+            name: 'B$i',
+            domains: [
+              for (var d = 0; d < 5000; d++)
+                'd$d.$label.$label.$label.example.com',
+            ],
+            schedule: const AlwaysSchedule(),
+            enabled: true,
+          ),
+      ]);
+
+      expect(
+        BlockExportBundle.importRefusal(bundle.encode()),
+        'Export trop gros : 4 Mo au plus.',
+      );
+    });
+
+    test('the answer of the engine is read as strictly as a file', () {
+      for (final json in [
+        null,
+        bundleJson(changes: {'format': 'other'}),
+        bundleJson(
+          blocks: [
+            blockJson({'lock': null}),
+          ],
+        ),
+        bundleJson(
+          blocks: [
+            blockJson({'nouveau': 1}),
+          ],
+        ),
+      ]) {
+        expect(
+          () => BlockExportBundle.fromEngine(json),
+          throwsA(isA<RuleViolationException>()),
+        );
+      }
     });
 
     test('a name with invisible characters stays importable', () {
@@ -321,6 +415,25 @@ void main() {
           }),
         ),
         refused(ErrorCodes.tooManyTimeRanges),
+      );
+    });
+
+    test('counts the domains of each block, those in common included', () {
+      // Small enough for the other limits, yet seconds of work: 80 blocks of
+      // the same 5000 domains. The items are invalid: another message would
+      // mean that they were read.
+      List<Object?> blocks(int count) => List.filled(
+        count,
+        blockJson({'domains': List.filled(kMaxDistinctDomains, null)}),
+      );
+
+      expect(
+        () => BlockExportBundle.fromJson(bundleJson(blocks: blocks(80))),
+        refused(ErrorCodes.tooManyDomains, '400000, 25000 au plus'),
+      );
+      expect(
+        () => BlockExportBundle.fromJson(bundleJson(blocks: blocks(5))),
+        refused(ErrorCodes.invalidImportFile, 'Bloc n° 1'),
       );
     });
 

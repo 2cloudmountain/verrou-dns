@@ -428,13 +428,14 @@ void main() {
     test(
       'accepts a file larger than the other requests, with a limit',
       () async {
-        // The same 5000 domains in many blocks.
+        // The same long domains in a few blocks.
+        final label = 'x' * 60;
         final domains = [
-          for (var i = 0; i < 4990; i++) 'domaine-$i.example.com',
+          for (var i = 0; i < 4990; i++) 'd$i.$label.$label.example.com',
         ];
         final body = jsonEncode(
           request([
-            for (var i = 0; i < 20; i++) exported('B$i', domains: domains),
+            for (var i = 0; i < 5; i++) exported('B$i', domains: domains),
           ]).toJson(),
         );
         expect(body.length, greaterThan(2 << 20));
@@ -456,6 +457,30 @@ void main() {
         } on IOException {
           // Refused all the same: checked below.
         }
+        expect(h.engine.state.encode(), before);
+      },
+    );
+
+    test(
+      'many blocks of the same domains are refused, not worked on',
+      () async {
+        final domains = [
+          for (var i = 0; i < 5000; i++) '${i.toRadixString(36)}.c',
+        ];
+        final before = h.engine.state.encode();
+
+        final (status, json) = await call(
+          'POST',
+          'import/blocks',
+          body: jsonEncode(
+            request([
+              for (var i = 0; i < 80; i++) exported('B$i', domains: domains),
+            ]).toJson(),
+          ),
+        );
+
+        expect(status, HttpStatus.conflict);
+        expect(ApiError.fromJson(json).code, ErrorCodes.tooManyDomains);
         expect(h.engine.state.encode(), before);
       },
     );
@@ -521,6 +546,39 @@ void main() {
       ]) {
         expect(await cli(args), (0, text, ''));
       }
+    });
+
+    test('export of a state over the limits works, with a warning', () async {
+      await api.close();
+      await h.dispose();
+      h = await EngineHarness.create(
+        state: EngineState(
+          blocks: [
+            for (var i = 0; i <= kMaxBlocks; i++)
+              Block(
+                id: 'b$i',
+                name: 'B$i',
+                domains: const ['x.com'],
+                schedule: const AlwaysSchedule(),
+                enabled: true,
+              ),
+          ],
+        ),
+      );
+      api = await ApiServer.bind(
+        engine: h.engine,
+        token: _token,
+        adminToken: 'admin',
+        port: 0,
+      );
+      h.paths.clientToken.writeAsStringSync(_token);
+
+      final (code, out, err) = await cli(['export']);
+
+      expect(code, 0, reason: err);
+      expect(out, h.engine.exportBlocks().encode());
+      expect(err, contains('ne pourra pas être importé tel quel'));
+      expect(err, contains('Trop de blocs'));
     });
 
     test('export never replaces a file without --force', () async {

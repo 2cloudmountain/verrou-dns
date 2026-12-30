@@ -23,6 +23,12 @@ Future<int> exportBlocksCommand(
 }) async {
   final bundle = await client.exportBlocks();
   final text = bundle.encode();
+  if (BlockExportBundle.importRefusal(text) case final reason?) {
+    // Not on [out], which may be the file itself.
+    err.writeln(
+      'Attention : cet export ne pourra pas être importé tel quel. $reason',
+    );
+  }
   if (target == null || target == _standardStream) {
     out.write(text);
     return 0;

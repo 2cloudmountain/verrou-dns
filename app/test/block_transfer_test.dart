@@ -178,6 +178,21 @@ void main() {
       expect(find.text('Enregistré : /tmp/blocs.json'), findsOne);
     });
 
+    testWidgets('an export that could not be imported back is said, and '
+        'can be saved', (tester) async {
+      api.currentBlocks = [
+        for (var i = 0; i <= kMaxBlocks; i++) view(testBlock(id: 'b$i')),
+      ];
+      await openDialog(tester, 'export-blocks');
+
+      expect(
+        find.textContaining('ne pourra pas être importé tel quel'),
+        findsOne,
+      );
+      await press(tester, 'export-save');
+      expect(files.saved, hasLength(1));
+    });
+
     testWidgets('a cancelled save says nothing', (tester) async {
       files.savePath = null;
       api.currentBlocks = [view(youtube)];
