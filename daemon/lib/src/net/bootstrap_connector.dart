@@ -87,6 +87,8 @@ final class BootstrapConnector {
         // Closing the socket frees it, but the handshake future then never
         // completes: the handshake also races this cancellation.
         final abandoned = Completer<RawSocket>();
+        // Nobody listens over plain HTTP, or once connected.
+        abandoned.future.ignore();
         onAttempt(() {
           unawaited(_closeQuietly(connected));
           if (!abandoned.isCompleted) {

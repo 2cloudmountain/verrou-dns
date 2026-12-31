@@ -125,4 +125,30 @@ void main() {
     await serverSockets(2);
     expect(sockets, hasLength(2));
   });
+
+  test('a link open after its time limit is closed', () async {
+    final slow = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => slow.close(force: true));
+    final late = Completer<WebSocket>();
+    slow.listen((request) async {
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      final socket = await WebSocketTransformer.upgrade(request);
+      if (!late.isCompleted) late.complete(socket);
+    });
+    final events = WebSocketEventsConnection(
+      CredentialsSource(
+        port: slow.port,
+        candidateFiles: const ['client.token'],
+        readFile: (_) => 't0k3n',
+      ),
+      maxRetryDelay: const Duration(seconds: 30),
+      connectTimeout: const Duration(milliseconds: 200),
+    );
+    addTearDown(events.close);
+    events.start();
+
+    final socket = await late.future.timeout(const Duration(seconds: 5));
+    await socket.drain<void>().timeout(const Duration(seconds: 5));
+    expect(events.isConnected, isFalse);
+  });
 }

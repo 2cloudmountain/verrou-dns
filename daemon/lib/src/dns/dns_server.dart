@@ -24,6 +24,9 @@ final class DnsServer {
   /// Default bound of [bind]'s `maxPendingQueries` (decision 015, F15).
   static const int defaultMaxPendingQueries = 1000;
 
+  /// Datagrams read in a row before anything else may run.
+  static const _udpBatch = 64;
+
   /// Binds UDP and TCP on every address of [addresses], on [port]. With port
   /// 0, a free port is picked (the same one for every socket). Throws a
   /// [SocketException] if any socket cannot be bound; nothing stays open.
@@ -108,7 +111,9 @@ final class DnsServer {
 
   final _udpSockets = <InternetAddress, RawDatagramSocket>{};
   final _tcpServers = <InternetAddress, ServerSocket>{};
-  final _tcpClients = <Socket>{};
+
+  /// The least recently active first.
+  final _tcpClients = <_TcpConnection>{};
   bool _closed = false;
 
   /// Sockets being opened again (« UDP 127.0.0.1 »).
@@ -150,11 +155,20 @@ final class DnsServer {
     socket.listen(
       (event) {
         if (event != RawSocketEvent.read) return;
-        Datagram? datagram;
-        while ((datagram = socket.receive()) != null) {
-          final d = datagram!;
-          unawaited(_answerUdp(address, d));
+        for (var i = 0; i < _udpBatch; i++) {
+          final datagram = socket.receive();
+          if (datagram == null) return;
+          unawaited(_answerUdp(address, datagram));
         }
+        // A local program that sends faster than this reads must not hold the
+        // whole engine: the timers and the other sockets get their turn, and
+        // the system drops what does not fit in its buffer meanwhile.
+        socket.readEventsEnabled = false;
+        Timer.run(() {
+          if (!_closed && identical(_udpSockets[address], socket)) {
+            socket.readEventsEnabled = true;
+          }
+        });
       },
       // Windows reports ICMP "port unreachable" from a previous send as an
       // error on the socket: the server must keep running.
@@ -220,11 +234,15 @@ final class DnsServer {
     _tcpServers[address] = server;
     server.listen(
       (client) {
+        if (!_closed && _tcpClients.length >= _maxTcpConnections) {
+          // Full: a connection waiting for nothing makes room, otherwise a
+          // few silent ones would keep every other client out.
+          _tcpClients.where((c) => c.isIdle).firstOrNull?.close();
+        }
         if (_closed || _tcpClients.length >= _maxTcpConnections) {
           client.destroy();
           return;
         }
-        _tcpClients.add(client);
         _TcpConnection(this, client).start();
       },
       onError: (Object _) {},
@@ -249,94 +267,164 @@ final class DnsServer {
       await s.close();
     }
     for (final c in _tcpClients.toList()) {
-      c.destroy();
+      c.close();
     }
-    _tcpClients.clear();
   }
 }
 
 /// One TCP client: 2-byte length-prefixed messages (RFC 1035 §4.2.2,
 /// RFC 7766), several queries per connection, answered as they complete.
+///
+/// Reads nothing more while [_maxPending] queries wait for their answer or
+/// [_maxUnsent] bytes for the client: one that asks and never reads would
+/// otherwise fill the memory.
 final class _TcpConnection {
   _TcpConnection(this._server, this._socket);
 
+  static const _maxPending = 64;
+  static const int _maxUnsent = 256 * 1024;
+
   final DnsServer _server;
   final Socket _socket;
-  final _buffer = BytesBuilder();
+  late final StreamSubscription<Uint8List> _reading;
+
+  /// Received, not handled yet.
+  Uint8List _received = Uint8List(0);
+
+  /// Answers waiting for the socket, and their size with those being sent.
+  final _outbox = <Uint8List>[];
+  int _unsent = 0;
+  bool _sending = false;
+
   Timer? _idle;
   int _pending = 0;
+  bool _closed = false;
 
   /// The client sent all its queries, and may still wait for the answers.
   bool _ended = false;
+
+  /// Waits for no answer.
+  bool get isIdle => _pending == 0 && _unsent == 0;
+
+  bool get _full => _pending >= _maxPending || _unsent >= _maxUnsent;
 
   void start() {
     // A write to a client that already hung up fails later, through `done`
     // ("Broken pipe"). Unobserved, that error would stop the whole daemon:
     // any local process could kill it with a few TCP queries.
-    unawaited(_socket.done.then<void>((_) {}, onError: (Object _) => _close()));
-    _resetIdle();
-    _socket.listen(
+    unawaited(_socket.done.then<void>((_) {}, onError: (Object _) => close()));
+    _active();
+    _reading = _socket.listen(
       _onData,
-      onError: (Object _) => _close(),
+      onError: (Object _) => close(),
       onDone: () {
         _ended = true;
-        if (_pending == 0) _close();
+        _closeIfOver();
       },
       cancelOnError: true,
     );
   }
 
   void _onData(Uint8List data) {
-    _buffer.add(data);
-    var bytes = _buffer.takeBytes();
-    while (bytes.length >= 2) {
+    _received = _received.isEmpty
+        ? data
+        : (BytesBuilder(copy: false)
+                ..add(_received)
+                ..add(data))
+              .takeBytes();
+    _handleReceived();
+  }
+
+  /// Answers the complete messages received, as long as there is room.
+  void _handleReceived() {
+    var bytes = _received;
+    while (!_closed && !_full && bytes.length >= 2) {
       final length = (bytes[0] << 8) | bytes[1];
       if (bytes.length < 2 + length) break;
-      final message = Uint8List.sublistView(bytes, 2, 2 + length);
+      final message = Uint8List.fromList(
+        Uint8List.sublistView(bytes, 2, 2 + length),
+      );
       bytes = Uint8List.sublistView(bytes, 2 + length);
-      unawaited(_answer(Uint8List.fromList(message)));
+      // Only a whole message counts as activity: one byte now and then must
+      // not keep the connection.
+      _active();
+      unawaited(_answer(message));
     }
-    _buffer.add(bytes);
-    _resetIdle();
+    _received = bytes;
+    if (_closed) return;
+    if (_full && !_reading.isPaused) {
+      _reading.pause();
+    } else if (!_full && _reading.isPaused) {
+      _reading.resume();
+    }
   }
 
   Future<void> _answer(Uint8List message) async {
     _pending++;
+    final response = await _server._resolve(message, DnsTransport.tcp);
+    _pending--;
+    if (_closed) return;
+    if (response != null) {
+      // The length and the message in one write (RFC 7766 §8).
+      final framed = Uint8List(2 + response.length)
+        ..[0] = response.length >> 8
+        ..[1] = response.length & 0xFF
+        ..setRange(2, 2 + response.length, response);
+      _outbox.add(framed);
+      _unsent += framed.length;
+      if (!_sending) unawaited(_send());
+    }
+    _active();
+    _handleReceived();
+    _closeIfOver();
+  }
+
+  /// Sends the answers, at the pace of the client.
+  Future<void> _send() async {
+    _sending = true;
     try {
-      final response = await _server._resolve(message, DnsTransport.tcp);
-      if (response == null || _server._closed) return;
-      _socket
-        ..add([(response.length >> 8) & 0xFF, response.length & 0xFF])
-        ..add(response);
+      while (_outbox.isNotEmpty) {
+        var size = 0;
+        for (final part in _outbox) {
+          _socket.add(part);
+          size += part.length;
+        }
+        _outbox.clear();
+        await _socket.flush();
+        if (_closed) return;
+        _unsent -= size;
+        _active();
+        _handleReceived();
+      }
     } on Object {
-      _close();
+      close(); // Client gone.
     } finally {
-      _pending--;
-      _resetIdle();
-      if (_ended && _pending == 0) unawaited(_finish());
+      _sending = false;
     }
+    _closeIfOver();
   }
 
-  /// Sends what is left, then closes; the idle timer bounds the wait.
-  Future<void> _finish() async {
-    try {
-      await _socket.flush();
-    } on Object {
-      // Client gone.
-    }
-    _close();
+  void _closeIfOver() {
+    if (_ended && isIdle) close();
   }
 
-  void _resetIdle() {
+  /// Something was achieved: the idle time starts again.
+  void _active() {
+    if (_closed) return;
+    _server._tcpClients
+      ..remove(this)
+      ..add(this);
     _idle?.cancel();
     _idle = Timer(_server.tcpIdleTimeout, () {
-      if (_pending == 0) _close();
+      if (_pending == 0) close();
     });
   }
 
-  void _close() {
+  void close() {
+    if (_closed) return;
+    _closed = true;
     _idle?.cancel();
-    _server._tcpClients.remove(_socket);
+    _server._tcpClients.remove(this);
     _socket.destroy();
   }
 }

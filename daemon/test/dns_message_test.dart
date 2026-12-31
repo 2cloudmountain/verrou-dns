@@ -283,4 +283,11 @@ void main() {
       [198, 51, 100, 2],
     ]);
   });
+
+  test('what follows the last record of a query is left out', () {
+    final query = buildQuery('example.com', DnsType.a, id: 7);
+    final parsed = DnsQuery.parse(Uint8List.fromList([...query, 1, 2, 3]));
+    expect(parsed.bytes, query);
+    expect(parsed.id, 7);
+  });
 }

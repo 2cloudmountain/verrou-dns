@@ -257,10 +257,10 @@ final class _VpnModel {
     _auditDelayStartedAt = null;
   }
 
-  /// Adopts a stricter state after a restart without trusted time, when a
-  /// settlement happened in memory after a non-refreshing advance and had
-  /// not been persisted yet.
-  void adoptAfterRestart(
+  /// Adopts a stricter state once the trusted time is lost (restart) or may
+  /// be late (jump of the system clock), when a settlement happened in memory
+  /// after a non-refreshing advance and had not been persisted yet.
+  void adoptUnsaved(
     EngineState loaded, {
     required bool keepTrustedTime,
     required bool hadUnsavedAdvance,
@@ -598,14 +598,7 @@ final class _Model {
         hadUnsavedAdvance = false;
         log.add('advance ${d.inSeconds} s -> $trueNow');
       case 20:
-        // The system clock jumps (ignored for locks and VPN delay).
-        h.systemClock.current = h.systemClock.current.add(
-          Duration(hours: r.range(-24 * 400, 24 * 400)),
-        );
-        engine.refresh();
-        await _flushRefreshSave();
-        hadUnsavedAdvance = false;
-        log.add('system clock -> ${h.systemClock.current}');
+        await _jumpSystemClock(Duration(hours: r.range(-24 * 400, 24 * 400)));
       case 21:
         await _restart(keepTrustedTime: r.chance(0.6));
       case 22:
@@ -632,10 +625,7 @@ final class _Model {
       case 32:
         await _import();
       default:
-        final ms = r.range(0, 2000);
-        advance(Duration(milliseconds: ms));
-        hadUnsavedAdvance = true;
-        log.add('advance $ms ms');
+        _advanceUnsaved(Duration(milliseconds: r.range(0, 2000)));
     }
   }
 
@@ -675,6 +665,29 @@ final class _Model {
         fuzzFail('an import changed ${block.id}, or added it locked');
       }
     }
+  }
+
+  /// Time goes by without `engine.refresh()`.
+  void _advanceUnsaved(Duration d) {
+    advance(d);
+    hadUnsavedAdvance = true;
+    log.add('advance ${d.inMilliseconds} ms');
+  }
+
+  /// The system clock jumps (ignored for locks and VPN delay).
+  Future<void> _jumpSystemClock(Duration d) async {
+    h.systemClock.current = h.systemClock.current.add(d);
+    engine.refresh();
+    await _flushRefreshSave();
+    vpn.adoptUnsaved(
+      engine.state,
+      keepTrustedTime: !h.clock.mayBeLate,
+      hadUnsavedAdvance: hadUnsavedAdvance,
+      anyLockInForce: _anyLockInForceNow(),
+      trustedNow: _ruleNow,
+    );
+    hadUnsavedAdvance = false;
+    log.add('system clock -> ${h.systemClock.current}');
   }
 
   /// Picks a forward step of time: mixes small lock steps, VPN delay
@@ -1061,7 +1074,7 @@ final class _Model {
         log.add('lock of ${block.id} back after restart');
       }
     }
-    vpn.adoptAfterRestart(
+    vpn.adoptUnsaved(
       loaded,
       keepTrustedTime: keepTrustedTime,
       hadUnsavedAdvance: hadUnsavedAdvance,
@@ -1236,6 +1249,52 @@ Future<void> _engineModel(Random r) async {
     // Last steps, to understand the failure without replaying.
     final tail = log.length > 25 ? log.sublist(log.length - 25) : log;
     throw TestFailureWithLog('$e', tail);
+  } finally {
+    await h.dispose();
+  }
+}
+
+/// Written out, from a case found by `engine-model` (2026-12-29): under a lock,
+/// a change of VPN falls due without being saved, then the system clock jumps.
+/// The trusted time may be late, so the engine makes the change wait again:
+/// stricter, and the model must follow.
+Future<void> unsavedVpnChangeThenClockJump() async {
+  final h = await EngineHarness.create(limits: _longLockLimits);
+  final model = _Model(h, Random(0), []);
+  try {
+    final block = await h.engine.createBlock(
+      CreateBlockRequest(id: 'a', name: 'A', domains: const ['a.com']),
+    );
+    final view = await h.engine.lockBlock(
+      block.block.id,
+      LockRequest(
+        duration: kLockedVpnChangeDelay * 3,
+        exitPolicy: ExitPolicy.none(),
+      ),
+    );
+    model.locks['a'] = _LockModel(1, view.block, view.block.lock!);
+    final before = h.engine.vpnView().current.id;
+    final target = kKnownVpns
+        .map((vpn) => vpn.id)
+        .firstWhere((id) => id != before);
+    await h.engine.setVpn(SetVpnRequest(target));
+    model.vpn.applyRequest(
+      target,
+      anyLockInForce: true,
+      trustedNow: h.clock.trustedNow,
+    );
+    model
+      ..checkInvariants()
+      .._advanceUnsaved(kLockedVpnChangeDelay)
+      ..checkInvariants();
+    if (h.engine.vpnView().current.id != target) fuzzFail('change not due');
+
+    await model._jumpSystemClock(const Duration(hours: 10));
+    model.checkInvariants();
+    final after = h.engine.vpnView();
+    if (after.current.id != before || after.pending?.vpn.id != target) {
+      fuzzFail('the change does not wait again: ${after.current.id}');
+    }
   } finally {
     await h.dispose();
   }

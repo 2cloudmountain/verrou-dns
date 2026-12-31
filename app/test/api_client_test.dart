@@ -262,4 +262,33 @@ void main() {
       );
     }
   });
+
+  test('a request without an answer keeps no connection open', () async {
+    final silent = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(silent.close);
+    var accepted = 0;
+    var open = 0;
+    silent.listen((socket) {
+      accepted++;
+      open++;
+      socket.done.ignore();
+      socket.listen((_) {}, onDone: () => open--, onError: (_) => open--);
+    });
+    final api = HttpVerrouApi(
+      CredentialsSource(
+        port: silent.port,
+        candidateFiles: const ['client.token'],
+        readFile: (_) => token,
+      ),
+      timeout: const Duration(milliseconds: 100),
+    );
+    addTearDown(api.close);
+    for (var i = 0; i < 3; i++) {
+      await expectLater(api.status(), throwsA(isA<ApiException>()));
+    }
+    for (var i = 0; i < 200 && open > 0; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect((accepted, open), (3, 0));
+  });
 }

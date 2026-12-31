@@ -21,59 +21,61 @@ final class ApiClient {
   final Duration timeout;
   final HttpClient _http;
 
-  Future<EngineStatus> status() async =>
-      EngineStatus.fromJson((await _send('GET', 'status'))!);
+  Future<EngineStatus> status() =>
+      _json(EngineStatus.fromJson, 'GET', 'status');
 
   /// The « Mon VPN » setting.
-  Future<VpnView> vpn() async => VpnView.fromJson((await _send('GET', 'vpn'))!);
+  Future<VpnView> vpn() => _json(VpnView.fromJson, 'GET', 'vpn');
 
-  Future<VpnView> setVpn(SetVpnRequest request) async =>
-      VpnView.fromJson((await _send('PUT', 'vpn', request.toJson()))!);
+  Future<VpnView> setVpn(SetVpnRequest request) =>
+      _json(VpnView.fromJson, 'PUT', 'vpn', request.toJson());
 
-  Future<VpnView> cancelVpnChange() async =>
-      VpnView.fromJson((await _send('DELETE', 'vpn'))!);
+  Future<VpnView> cancelVpnChange() => _json(VpnView.fromJson, 'DELETE', 'vpn');
 
-  Future<List<BlockTemplate>> templates() async =>
-      templateListFromJson((await _send('GET', 'templates'))!);
+  Future<List<BlockTemplate>> templates() =>
+      _json(templateListFromJson, 'GET', 'templates');
 
-  Future<List<BlockView>> blocks() async =>
-      blockListFromJson((await _send('GET', 'blocks'))!);
+  Future<List<BlockView>> blocks() => _json(blockListFromJson, 'GET', 'blocks');
 
-  Future<BlockView> block(String id) async =>
-      BlockView.fromJson((await _send('GET', 'blocks/${_id(id)}'))!);
+  Future<BlockView> block(String id) =>
+      _json(BlockView.fromJson, 'GET', 'blocks/${_id(id)}');
 
-  Future<BlockView> createBlock(CreateBlockRequest request) async =>
-      BlockView.fromJson((await _send('POST', 'blocks', request.toJson()))!);
+  Future<BlockView> createBlock(CreateBlockRequest request) =>
+      _json(BlockView.fromJson, 'POST', 'blocks', request.toJson());
 
-  Future<BlockView> updateBlock(String id, UpdateBlockRequest request) async =>
-      BlockView.fromJson(
-        (await _send('PATCH', 'blocks/${_id(id)}', request.toJson()))!,
-      );
+  Future<BlockView> updateBlock(String id, UpdateBlockRequest request) =>
+      _json(BlockView.fromJson, 'PATCH', 'blocks/${_id(id)}', request.toJson());
 
   Future<void> deleteBlock(String id) => _send('DELETE', 'blocks/${_id(id)}');
 
-  Future<BlockExportBundle> exportBlocks() async =>
-      BlockExportBundle.fromEngine(await _send('GET', 'export/blocks'));
+  Future<BlockExportBundle> exportBlocks() =>
+      _json(BlockExportBundle.fromEngine, 'GET', 'export/blocks');
 
-  Future<BlockImportResult> importBlocks(BlockImportRequest request) async =>
-      BlockImportResult.fromJson(
-        (await _send('POST', 'import/blocks', request.toJson()))!,
-      );
+  Future<BlockImportResult> importBlocks(BlockImportRequest request) => _json(
+    BlockImportResult.fromJson,
+    'POST',
+    'import/blocks',
+    request.toJson(),
+  );
 
-  Future<BlockView> lock(String id, LockRequest request) async =>
-      BlockView.fromJson(
-        (await _send('POST', 'blocks/${_id(id)}/lock', request.toJson()))!,
-      );
+  Future<BlockView> lock(String id, LockRequest request) => _json(
+    BlockView.fromJson,
+    'POST',
+    'blocks/${_id(id)}/lock',
+    request.toJson(),
+  );
 
-  Future<BlockView> extendLock(String id, ExtendLockRequest request) async =>
-      BlockView.fromJson(
-        (await _send('PATCH', 'blocks/${_id(id)}/lock', request.toJson()))!,
-      );
+  Future<BlockView> extendLock(String id, ExtendLockRequest request) => _json(
+    BlockView.fromJson,
+    'PATCH',
+    'blocks/${_id(id)}/lock',
+    request.toJson(),
+  );
 
   /// `DELETE /v1/blocks/{id}/lock`: removes a suspended mode A lock, or
   /// cancels a pending lock.
-  Future<BlockView> removeLock(String id) async =>
-      BlockView.fromJson((await _send('DELETE', 'blocks/${_id(id)}/lock'))!);
+  Future<BlockView> removeLock(String id) =>
+      _json(BlockView.fromJson, 'DELETE', 'blocks/${_id(id)}/lock');
 
   /// `POST /v1/uninstall`: the engine checks the administrators' token
   /// ([adminToken], from `admin.token`) and the locks, answers, then
@@ -81,21 +83,21 @@ final class ApiClient {
   Future<EngineStatus> uninstall({
     required String adminToken,
     bool force = false,
-  }) async => EngineStatus.fromJson(
-    (await _send('POST', 'uninstall', UninstallRequest(force: force).toJson(), {
-      kAdminTokenHeader: adminToken,
-    }))!,
+  }) => _json(
+    EngineStatus.fromJson,
+    'POST',
+    'uninstall',
+    UninstallRequest(force: force).toJson(),
+    {kAdminTokenHeader: adminToken},
   );
 
   /// `POST /v1/update` (decision 018), with the administrators' token.
   Future<EngineStatus> requestUpdate(
     UpdateRequest request, {
     required String adminToken,
-  }) async => EngineStatus.fromJson(
-    (await _send('POST', 'update', request.toJson(), {
-      kAdminTokenHeader: adminToken,
-    }))!,
-  );
+  }) => _json(EngineStatus.fromJson, 'POST', 'update', request.toJson(), {
+    kAdminTokenHeader: adminToken,
+  });
 
   /// `DELETE /v1/update`: drops the queued update.
   Future<void> cancelUpdate({required String adminToken}) =>
@@ -104,6 +106,29 @@ final class ApiClient {
   void close() => _http.close(force: true);
 
   static String _id(String id) => Uri.encodeComponent(id);
+
+  /// The reply read by [parse]. An unexpected shape (another program on the
+  /// port, another version of the engine) is a failure like the others.
+  Future<T> _json<T>(
+    T Function(JsonMap json) parse,
+    String method,
+    String path, [
+    JsonMap? body,
+    Map<String, String> headers = const {},
+  ]) async {
+    final json = await _send(method, path, body, headers);
+    if (json == null) throw _unreadable(0);
+    try {
+      return parse(json);
+    } on FormatException {
+      throw _unreadable(0);
+    }
+  }
+
+  static ApiException _unreadable(int status) => ApiException(
+    status,
+    ApiError(ErrorCodes.internalError, 'Réponse illisible du moteur.'),
+  );
 
   Future<JsonMap?> _send(
     String method,
@@ -138,13 +163,17 @@ final class ApiClient {
         ),
       );
     }
-    final json = text.isEmpty ? null : asJsonMap(jsonDecode(text), 'reply');
-    if (status >= 200 && status < 300) return json;
-    throw ApiException(
-      status,
-      json != null && json['error'] != null
+    final JsonMap? json;
+    final ApiError error;
+    try {
+      json = text.isEmpty ? null : asJsonMap(jsonDecode(text), 'reply');
+      if (status >= 200 && status < 300) return json;
+      error = json != null && json['error'] != null
           ? ApiError.fromJson(json)
-          : ApiError(ErrorCodes.internalError, 'Réponse HTTP $status.'),
-    );
+          : ApiError(ErrorCodes.internalError, 'Réponse HTTP $status.');
+    } on FormatException {
+      throw _unreadable(status);
+    }
+    throw ApiException(status, error);
   }
 }
