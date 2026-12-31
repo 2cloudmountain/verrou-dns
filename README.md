@@ -23,6 +23,7 @@ A system engine runs a local DNS server that filters every query, and enforces t
   2. **Random text challenge:** 20–500 characters (excluding ambiguous `0 O o 1 l I i`), rendered as an image by the engine and typed keystroke-by-keystroke in the app. Pasting and non-human typing speeds reset the challenge with a new text.
   3. **Countdown:** At least 15 minutes (30 seconds in dev builds), measured on trusted time. The block remains enforced until the countdown finishes, and can be cancelled in the meantime.
 - **"My VPN" setting** (*"Mon VPN"*): known VPNs are blocked, because they get around the filter, except the one you choose in a fixed list (Surfshark by default, NordVPN, Proton VPN, Mullvad, ExpressVPN, or none). Without a lock the change is immediate; under a lock it waits 24 hours on trusted time (30 seconds in dev) and can be cancelled. The setting allows a VPN; it does not guarantee that the VPN works with VerrouDNS.
+- **Export and import of blocks:** Save the blocks to a JSON file, or move them to another computer (`verroudns block export` / `block import`, or the *"Exporter"* / *"Importer"* buttons of the app). Locks are never exported, and an import only adds: see [Export and import of blocks](#export-and-import-of-blocks).
 - **Desktop app and tray icon:** Flutter app for Windows and macOS with a system tray / menu bar icon, single-instance guard per user, optional launch at login (`--hidden`), and configurable in-app and tray notifications (5, 15, 30, or 60 minutes before a lock engages, ends, or suspends, a scheduled block or lock starts, or an exit countdown finishes).
 
 ## How it works
@@ -145,6 +146,11 @@ verroudns block add --id news --name "News" --domain example.com --range sat,sun
 verroudns block list
 verroudns block show youtube
 
+# Save the blocks (without their locks), preview an import, then import
+verroudns block export blocks.json
+verroudns block import blocks.json --dry-run
+verroudns block import blocks.json
+
 # Lock until a duration expires, with a 200-char text challenge and 1 h countdown
 verroudns lock add youtube --for 2h --text 200 --countdown 1h
 
@@ -176,9 +182,41 @@ verroudns update --cancel
 
 Setting a third-party password and running an emergency exit are done in the desktop app.
 
+### Export and import of blocks
+
+An export (`GET /v1/export/blocks`) holds the name, state, schedule and domains of each block, and nothing else:
+
+```json
+{
+  "format": "verroudns-blocks",
+  "schemaVersion": 1,
+  "blocks": [
+    {
+      "name": "News",
+      "enabled": true,
+      "schedule": {
+        "type": "weekly",
+        "days": { "sat": [{ "start": "22:00", "end": "02:00" }] }
+      },
+      "domains": ["example.com"]
+    }
+  ]
+}
+```
+
+Locks, scheduled locks, exit policies and scheduled starts are left out (a disabled block waiting for its start is exported as disabled). Times are wall-clock times: each computer applies them in its own time zone.
+
+An import (`POST /v1/import/blocks` with `{"bundle": …, "dryRun": false}`) **never changes an existing block**, so it cannot weaken a lock, nor harden a locked block by surprise. It only adds new, unlocked blocks. For each block of the file:
+
+- an existing block of the same name (or *"Name (2)"*…) already blocks at least as much: the block is **skipped**, so importing the same file twice adds nothing;
+- the name is free: the block is **added**;
+- otherwise it is **added next to the existing one**, as *"Name (2)"*.
+
+It is all or nothing: one invalid block, more than 5,000 distinct domains or 200 blocks in total, more than 25,000 domains in the file (each block counted apart), and nothing is imported. Reading is strict: a file or a request with a lock field or an unknown field is refused rather than partly read. The limit is 4 MiB per file. An export over one of these limits is still saved, with a warning that it cannot be imported as is.
+
 ### Desktop app
 
-The Flutter app connects to the running engine automatically (optional flags: `--data-dir <dir>`, `--port <port>`, and `--hidden` to start in the tray/menu bar). From the app you can view engine status, manage blocks and schedules, configure locks (including third-party passwords), complete emergency exits, choose the allowed VPN, enable launch at login, and adjust upcoming-change notifications.
+The Flutter app connects to the running engine automatically (optional flags: `--data-dir <dir>`, `--port <port>`, and `--hidden` to start in the tray/menu bar). From the app you can view engine status, manage blocks and schedules, export and import blocks, configure locks (including third-party passwords), complete emergency exits, choose the allowed VPN, enable launch at login, and adjust upcoming-change notifications.
 
 ## Uninstall and emergency exit
 

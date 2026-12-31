@@ -5,6 +5,7 @@ import 'package:meta/meta.dart';
 import 'package:verroudns_app/src/api/api_client.dart';
 import 'package:verroudns_app/src/api/credentials.dart';
 import 'package:verroudns_app/src/api/events_connection.dart';
+import 'package:verroudns_app/src/desktop/block_files.dart';
 import 'package:verroudns_app/src/desktop/login_item.dart';
 import 'package:verroudns_app/src/desktop/window_control.dart';
 import 'package:verroudns_app/src/launch_options.dart';
@@ -51,6 +52,10 @@ final statusPollIntervalProvider = Provider<Duration>(
 
 final windowControlProvider = Provider<WindowControl>(
   (ref) => const ChannelWindowControl(),
+);
+
+final blockFilesProvider = Provider<BlockFiles>(
+  (ref) => const NativeBlockFiles(),
 );
 
 /// Launch at login, `null` where unsupported.

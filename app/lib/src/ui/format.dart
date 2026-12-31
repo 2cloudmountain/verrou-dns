@@ -1,3 +1,5 @@
+import 'package:flutter/services.dart' show PlatformException;
+import 'package:verroudns_app/src/desktop/block_files.dart';
 import 'package:verroudns_core/verroudns_core.dart';
 
 // French texts shared by the screens and the tray.
@@ -114,6 +116,9 @@ String errorMessage(Object error) => switch (error) {
   ApiException(:final error) => error.message,
   RuleViolationException(:final violations) =>
     violations.map((v) => v.message).join('\n'),
+  BlockFilesException(:final message) => message,
+  PlatformException(:final message, :final code) =>
+    'Refusé par le système : ${message ?? code}',
   _ => 'Erreur inattendue : $error',
 };
 

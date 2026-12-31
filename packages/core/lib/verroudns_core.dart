@@ -23,6 +23,7 @@ export 'src/lock/vpn_rules.dart';
 export 'src/model/anti_bypass.dart';
 export 'src/model/block.dart';
 export 'src/model/block_activity.dart';
+export 'src/model/block_limits.dart';
 export 'src/model/block_template.dart';
 export 'src/model/domain.dart';
 export 'src/model/engine_state.dart';
@@ -35,6 +36,9 @@ export 'src/schedule/week_coverage.dart'
 export 'src/time/frozen_time_zone.dart';
 export 'src/time/time_zone.dart';
 export 'src/time/trusted_clock.dart';
+export 'src/transfer/block_export.dart'
+    hide blockNameKey, checkImportFields, cleanBlockName;
+export 'src/transfer/block_import.dart';
 export 'src/update/release_manifest.dart';
 export 'src/update/update_rules.dart';
 export 'src/version.dart';

@@ -1,15 +1,6 @@
 import 'package:verroudns_core/verroudns_core.dart';
 import 'package:verroudns_core/verroudns_core.dart' as core;
 
-/// Most distinct domains in all blocks.
-const int kMaxDistinctDomains = 5000;
-
-/// Most blocks, and most time ranges in one day of a schedule: they are all
-/// evaluated at every tick, on the thread that answers the DNS. Checked on
-/// the requests only: an existing state must always stay readable.
-const int kMaxBlocks = 200;
-const int kMaxRangesPerDay = 48;
-
 /// The block operations of the API, as pure functions on [EngineState].
 ///
 /// Each operation first settles the state ([settle]: expired locks removed
@@ -90,13 +81,8 @@ final class BlockService {
     EvaluationTime time,
   ) {
     final current = settle(state, time);
-    if (current.blocks.length >= kMaxBlocks) {
-      throw RuleViolationException.single(
-        ErrorCodes.tooManyBlocks,
-        'Trop de blocs : $kMaxBlocks au plus.',
-      );
-    }
-    _checkRanges(request.schedule);
+    _throwIfAny(validateBlockCount(current.blocks.length + 1));
+    _throwIfAny(validateRangeCount(request.schedule));
     final templateId = request.templateId;
     final template = templateId == null ? null : templateById(templateId);
     if (templateId != null && template == null) {
@@ -106,7 +92,8 @@ final class BlockService {
       );
     }
     final name = request.name ?? template?.name ?? '';
-    final id = request.id ?? _freeId(current, name);
+    final id =
+        request.id ?? freeBlockId(name, {for (final b in current.blocks) b.id});
     if (current.blockById(id) != null) {
       throw RuleViolationException.single(
         ErrorCodes.duplicateBlockId,
@@ -125,8 +112,26 @@ final class BlockService {
       _throwIfAny(validateEnableAt(block, enableAt, now: time.bestEffortNow));
     }
     final next = current.copyWith(blocks: [...current.blocks, block]);
-    _checkDomainCount(next);
+    _throwIfAny(validateDomainCount(next.blocks));
     return (next, block);
+  }
+
+  /// Imports an export of the blocks: adds the new ones, unlocked, after the
+  /// existing ones, which stay as they are, lock included (rule of
+  /// [planBlockImport]). All or nothing.
+  (EngineState, BlockImportResult) importBlocks(
+    EngineState state,
+    BlockImportRequest request,
+    EvaluationTime time,
+  ) {
+    final current = settle(state, time);
+    final plan = planBlockImport(current.blocks, request.bundle, time);
+    return (
+      plan.added.isEmpty
+          ? current
+          : current.copyWith(blocks: [...current.blocks, ...plan.added]),
+      BlockImportResult(plan.items, dryRun: request.dryRun),
+    );
   }
 
   /// Updates the content of a block; the lock rules decide.
@@ -142,7 +147,9 @@ final class BlockService {
         'Aucune modification demandée.',
       );
     }
-    _checkRanges(request.schedule);
+    if (request.schedule case final schedule?) {
+      _throwIfAny(validateRangeCount(schedule));
+    }
     final current = settle(state, time);
     final old = _require(current, id);
     final added = request.addDomains.map(Domains.normalize).toSet();
@@ -166,7 +173,7 @@ final class BlockService {
     _throwIfAny(validateBlockUpdate(old, updated, trustedNow: time.trustedNow));
     updated = settleUpdatedLock(updated);
     final next = _replace(current, updated);
-    _checkDomainCount(next);
+    _throwIfAny(validateDomainCount(next.blocks));
     return (next, updated);
   }
 
@@ -468,39 +475,4 @@ final class BlockService {
         if (b.id == block.id) block else b,
     ],
   );
-
-  static void _checkRanges(Schedule? schedule) {
-    if (schedule is! WeeklySchedule) return;
-    if (schedule.days.values.any((r) => r.length > kMaxRangesPerDay)) {
-      throw RuleViolationException.single(
-        ErrorCodes.tooManyTimeRanges,
-        'Trop de plages horaires : $kMaxRangesPerDay par jour au plus.',
-      );
-    }
-  }
-
-  static void _checkDomainCount(EngineState state) {
-    final count = {for (final b in state.blocks) ...b.domains}.length;
-    if (count > kMaxDistinctDomains) {
-      throw RuleViolationException.single(
-        ErrorCodes.tooManyDomains,
-        'Trop de domaines : $count au total, $kMaxDistinctDomains au plus.',
-      );
-    }
-  }
-
-  /// An id derived from [name] (`[a-z0-9-]`), made unique with a suffix.
-  static String _freeId(EngineState state, String name) {
-    var base = name
-        .toLowerCase()
-        .replaceAll(RegExp('[^a-z0-9]+'), '-')
-        .replaceAll(RegExp(r'^-+|-+$'), '');
-    if (base.isEmpty) base = 'bloc';
-    if (base.length > 48) base = base.substring(0, 48);
-    var candidate = base;
-    for (var i = 2; state.blockById(candidate) != null; i++) {
-      candidate = '$base-$i';
-    }
-    return candidate;
-  }
 }

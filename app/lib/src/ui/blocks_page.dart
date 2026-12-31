@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:verroudns_app/src/state/providers.dart';
 import 'package:verroudns_app/src/ui/block_editor_page.dart';
+import 'package:verroudns_app/src/ui/block_transfer.dart';
 import 'package:verroudns_app/src/ui/format.dart';
 import 'package:verroudns_app/src/ui/widgets.dart';
 import 'package:verroudns_core/verroudns_core.dart';
@@ -17,19 +18,40 @@ class BlocksPage extends ConsumerWidget {
     return ListView(
       padding: const EdgeInsets.all(24),
       children: [
-        Row(
+        // Wraps: the buttons go below the title in a narrow window.
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 16,
+          runSpacing: 8,
           children: [
-            Expanded(
-              child: Text(
-                'Blocs',
-                style: Theme.of(context).textTheme.headlineSmall,
-              ),
-            ),
-            FilledButton.icon(
-              key: const ValueKey('new-block'),
-              icon: const Icon(Icons.add),
-              onPressed: readOnly ? null : () => _newBlock(context, ref),
-              label: const Text('Nouveau bloc'),
+            Text('Blocs', style: Theme.of(context).textTheme.headlineSmall),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton(
+                  key: const ValueKey('export-blocks'),
+                  // The degraded engine does not know the blocks: it refuses.
+                  onPressed: readOnly
+                      ? null
+                      : () => showExportBlocksDialog(context),
+                  child: const Text('Exporter'),
+                ),
+                OutlinedButton(
+                  key: const ValueKey('import-blocks'),
+                  onPressed: readOnly
+                      ? null
+                      : () => showImportBlocksDialog(context),
+                  child: const Text('Importer'),
+                ),
+                FilledButton.icon(
+                  key: const ValueKey('new-block'),
+                  icon: const Icon(Icons.add),
+                  onPressed: readOnly ? null : () => _newBlock(context, ref),
+                  label: const Text('Nouveau bloc'),
+                ),
+              ],
             ),
           ],
         ),

@@ -10,6 +10,8 @@ environment:
 resolution: workspace
 
 dependencies:
+  # Native open and save panels (flutter.dev): Flutter alone has none.
+  file_selector: ^1.1.0
   flutter:
     sdk: flutter
   flutter_riverpod: ^3.5.0

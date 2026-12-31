@@ -983,4 +983,87 @@ void main() {
     );
     await api.deleteBlock(id);
   });
+
+  testWidgets('D8 · export et import des blocs, un verrou en vigueur', (
+    tester,
+  ) async {
+    const name = 'Essai import';
+    final created = await api.createBlock(
+      CreateBlockRequest(name: name, domains: const ['example.net']),
+    );
+    await api.lock(
+      created.block.id,
+      LockRequest(
+        duration: const Duration(minutes: 1),
+        exitPolicy: ExitPolicy.none(),
+      ),
+    );
+    final before = {for (final v in await api.blocks()) v.block.id: v.block};
+    expect(before[created.block.id]!.isLocked, isTrue);
+
+    await openApp(tester);
+    await goTo(tester, 'Blocs');
+    await waitFor(tester, find.text(name), what: 'le bloc « $name »');
+    await tapAndPump(tester, find.byKey(const ValueKey('export-blocks')));
+    await waitFor(
+      tester,
+      find.byKey(const ValueKey('export-copy')),
+      what: 'la fenêtre d’export',
+    );
+    await tapAndPump(tester, inDialog('Fermer'));
+    await waitGone(
+      tester,
+      find.byKey(const ValueKey('export-copy')),
+      what: 'la fenêtre d’export',
+    );
+
+    // The same name without its domain: it would soften the locked block if
+    // the import touched it.
+    final text = BlockExportBundle([
+      ExportedBlock(
+        name: name,
+        domains: const ['example.edu'],
+        schedule: const AlwaysSchedule(),
+        enabled: false,
+      ),
+    ]).encode();
+    await tapAndPump(tester, find.byKey(const ValueKey('import-blocks')));
+    await waitFor(
+      tester,
+      find.byKey(const ValueKey('import-text')),
+      what: 'la fenêtre d’import',
+    );
+    await typeIn(tester, find.byKey(const ValueKey('import-text')), text);
+    await tapAndPump(tester, find.byKey(const ValueKey('import-preview')));
+    await waitFor(
+      tester,
+      find.textContaining('« $name (2) »'),
+      what: 'l’aperçu de l’import',
+    );
+    expect(await findBlock(api, '$name (2)'), isNull, reason: 'aperçu seul');
+    await tapAndPump(tester, find.byKey(const ValueKey('import-confirm')));
+    await waitFor(
+      tester,
+      find.text('Import terminé'),
+      what: 'le résultat de l’import',
+    );
+    final imported = await waitBlock(
+      tester,
+      api,
+      '$name (2)',
+      (v) => !v.block.isLocked,
+      what: 'le bloc importé, sans verrou',
+    );
+    for (final view in await api.blocks()) {
+      if (view.block.id == imported.block.id) continue;
+      final old = before[view.block.id];
+      expect(view.block.domains, old?.domains);
+      expect(view.block.enabled, old?.enabled);
+      if (view.block.id == created.block.id) {
+        expect(view.block, old, reason: 'le bloc verrouillé n’a pas changé');
+      }
+    }
+    await tapAndPump(tester, inDialog('Fermer'));
+    await api.deleteBlock(imported.block.id);
+  });
 }

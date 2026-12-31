@@ -148,6 +148,43 @@ void main() {
     );
   });
 
+  test('export and import use their endpoints', () async {
+    final api = client();
+    final bundle = BlockExportBundle.fromBlocks([testBlock()]);
+    replyBody = bundle.toJson();
+    final exported = await api.exportBlocks();
+    replyBody = BlockImportResult(const [
+      BlockImportItem(
+        name: 'YouTube',
+        action: BlockImportAction.renamed,
+        blockId: 'youtube-2',
+        blockName: 'YouTube (2)',
+      ),
+    ], dryRun: true).toJson();
+    final result = await api.importBlocks(
+      BlockImportRequest(bundle, dryRun: true),
+    );
+
+    expect(exported, bundle);
+    expect(result.dryRun, isTrue);
+    expect(result.items.single.blockName, 'YouTube (2)');
+    expect(
+      [for (final r in requests) '${r.method} ${r.uri.path}'],
+      ['GET /v1/export/blocks', 'POST /v1/import/blocks'],
+    );
+    final sent = BlockImportRequest.fromJson(
+      jsonDecode(bodies.last) as Map<String, Object?>,
+    );
+    expect(sent.bundle, bundle);
+    expect(sent.dryRun, isTrue);
+  });
+
+  test('an export of another shape is an ApiException', () async {
+    replyBody = {'format': 'other'};
+
+    await expectLater(client().exportBlocks(), throwsA(isA<ApiException>()));
+  });
+
   test('a refusal becomes an ApiException with the code and the French '
       'message of the engine', () async {
     replyStatus = 409;

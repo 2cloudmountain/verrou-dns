@@ -156,6 +156,21 @@ final _codecs = <_Codec<Object?>>[
     (j) => BypassListStatus.fromJson(_map(j)),
     (v) => v.toJson(),
   ),
+  _Codec<BlockExportBundle>(
+    'BlockExportBundle',
+    BlockExportBundle.fromJson,
+    (v) => v.toJson(),
+  ),
+  _Codec<BlockImportRequest>(
+    'BlockImportRequest',
+    (j) => BlockImportRequest.fromJson(_map(j)),
+    (v) => v.toJson(),
+  ),
+  _Codec<BlockImportResult>(
+    'BlockImportResult',
+    (j) => BlockImportResult.fromJson(_map(j)),
+    (v) => v.toJson(),
+  ),
   _Codec<VpnChange>(
     'VpnChange',
     (j) => VpnChange.fromJson(_map(j)),
@@ -302,6 +317,17 @@ Object? _sample(Random r, String codec, JsonMap statusJson) {
       updatedAt: r.chance(0.5) ? monday(10) : null,
       warning: r.chance(0.5) ? 'Liste absente.' : null,
     ).toJson(),
+    'BlockExportBundle' => r.exportJson(),
+    'BlockImportRequest' => {'bundle': r.exportJson(), 'dryRun': r.nextBool()},
+    'BlockImportResult' => BlockImportResult([
+      for (final action in BlockImportAction.values)
+        BlockImportItem(
+          name: 'A',
+          action: action,
+          blockId: 'a',
+          blockName: 'A',
+        ),
+    ], dryRun: r.nextBool()).toJson(),
     'VpnChange' => VpnChange(
       vpnId: r.pick([kNoVpnId, for (final v in kKnownVpns) v.id]),
       requestedAt: r.chance(0.5) ? monday(10) : null,
